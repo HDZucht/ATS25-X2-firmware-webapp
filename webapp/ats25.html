@@ -1,0 +1,861 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ATS25 · Hausfirmware</title>
+<!--
+  ATS25-Webapp für die Hausfirmware 5.3b.2 (Projekt ats25-hausfirmware).
+  HDZ 2026-12-16: „mach eine Webapp, die mit dem gerät verbinden kann, auf dem weg ins radio wlan …
+  aber gleichermaßen über den serial port, die app muss den seriellen port öffnen können, die baud rate“.
+  Ein Befehlssatz, zwei Wege: USB = Web Serial (Chrome/Edge, Seite als Datei oder https/localhost),
+  WLAN = http://<radio>/api/cmd?c=<befehl>. Die Firmware antwortet gleich, die App merkt keinen Unterschied.
+  Hosenträger: siehe README des Projekts, Entscheidungen E10 ff.
+  Hans-Dieter Zucht (@HDZucht) and Argus (33feb1a0) (Claude Opus 5.5), 2026-12-16
+-->
+<style>
+:root{--bg:#101214;--pan:#171a1d;--line:#2a2f34;--txt:#dde3e8;--dim:#8a949c;--acc:#7fdccf;--blue:#6cb8ff;--warn:#ff9a7a;--ok:#7fd37f}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.4 -apple-system,system-ui,sans-serif;background:var(--bg);color:var(--txt)}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:8px 12px;background:var(--pan);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+header b{font-size:16px;color:var(--acc)}
+.grp{display:flex;gap:6px;align-items:center;padding:3px 8px;border:1px solid var(--line);border-radius:7px}
+button{background:#22303c;color:var(--txt);border:1px solid #3a4b5a;border-radius:6px;padding:6px 10px;font-size:14px;cursor:pointer}
+button:hover{background:#2b3d4c}button.on{background:#25513a;border-color:#4a8a5c}button.warn{background:#4a2a24;border-color:#7a4a40}
+button:disabled{opacity:.45;cursor:default}
+input,select,textarea{background:#1d2125;color:var(--txt);border:1px solid #3a4148;border-radius:5px;padding:5px 7px;font-size:14px}
+input[type=range]{padding:0}
+main{display:grid;grid-template-columns:minmax(320px,420px) 1fr;gap:12px;padding:12px}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+section.pan{background:var(--pan);border:1px solid var(--line);border-radius:9px;padding:12px}
+.f{font:600 46px ui-monospace,Menlo,monospace;color:var(--acc);letter-spacing:1px}
+.s{color:var(--dim);font-size:13px}.e{color:var(--blue);min-height:1.3em}.err{color:var(--warn);min-height:1.2em}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}
+.row input[type=range]{flex:1;min-width:140px}
+nav{display:flex;gap:4px;margin-bottom:10px}nav button{border-radius:6px 6px 0 0}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th{text-align:left;color:var(--dim);font-weight:500;border-bottom:1px solid var(--line);padding:3px 5px;position:sticky;top:0;background:var(--pan)}
+td{padding:3px 5px;border-bottom:1px solid #22272b;white-space:nowrap}
+tbody tr:hover{background:#1c2a33;cursor:pointer}tr.off td{color:#6a737a}tr.cur td{background:#1f3a33}
+.tl{position:relative;width:150px;height:10px;background:#23292e;border-radius:2px}
+.tl i{position:absolute;top:0;height:10px;background:#3d7fa8;border-radius:2px}.tl b{position:absolute;top:-2px;width:2px;height:14px;background:#ffd36b}
+.scroll{max-height:62vh;overflow:auto;border:1px solid var(--line);border-radius:6px}
+pre#log{height:55vh;overflow:auto;background:#0c0e10;border:1px solid var(--line);border-radius:6px;padding:8px;margin:0;font:12px ui-monospace,Menlo,monospace;white-space:pre-wrap}
+.dev{color:#9aa}.out{color:var(--acc)}.in{color:#ccc}.bad{color:var(--warn)}
+.bar{height:6px;background:#23292e;border-radius:3px;overflow:hidden;width:220px}.bar i{display:block;height:100%;width:0;background:var(--acc)}
+textarea{width:100%;min-height:240px;font:13px ui-monospace,Menlo,monospace}
+.plist button{display:block;width:100%;text-align:left;margin:3px 0}
+.cols{display:grid;grid-template-columns:200px 1fr;gap:12px}
+code{background:#1d2125;padding:1px 4px;border-radius:3px}
+.hint{color:var(--dim);font-size:12.5px}
+</style>
+</head>
+<body>
+<header>
+  <b>ATS25</b>
+  <span class="grp" id="gUsb">USB
+    <select id="baud" title="Baudrate des seriellen Ports; Firmware spricht 115200">
+      <option>9600</option><option>19200</option><option>38400</option><option>57600</option>
+      <option selected>115200</option><option>230400</option><option>460800</option><option>921600</option>
+    </select>
+    <button id="bUsb">Port öffnen</button>
+  </span>
+  <span class="grp" id="gWlan">WLAN
+    <input id="host" value="ats25.local" size="13" title="Hostname oder IP des Radios">
+    <button id="bWlan">Verbinden</button>
+  </span>
+  <button id="bOff" hidden>Trennen</button>
+  <span id="conn" class="s">nicht verbunden</span>
+</header>
+
+<main>
+<section class="pan" id="radio">
+  <div class="f" id="f">–</div>
+  <div class="s" id="i">&nbsp;</div>
+  <div class="e" id="e"></div>
+  <div class="err" id="err"></div>
+  <div class="row"><input id="q" placeholder="kHz oder MHz" size="11" inputmode="decimal"><button id="bTune">Los</button><span id="st"></span></div>
+  <div class="row"><button data-c="N -" title="nächste EiBi-Frequenz mit Sendung jetzt, abwärts">EiBi ▼</button><button data-c="N +" title="nächste EiBi-Frequenz mit Sendung jetzt, aufwärts">EiBi ▲</button>
+    <button data-c="SK -" id="skDn" title="Suchlauf abwärts bis zum nächsten Sender (wie „<< DN“ am Radio); nicht bei SSB">Scan ▼</button><button data-c="SK +" id="skUp" title="Suchlauf aufwärts bis zum nächsten Sender (wie „>> UP“ am Radio); nicht bei SSB">Scan ▲</button></div>
+  <div class="row"><span id="md"></span></div>
+  <div class="row">Lautstärke&nbsp;<b id="vv">–</b><input type="range" id="v" min="0" max="63"></div>
+  <hr style="border:0;border-top:1px solid var(--line)">
+  <div class="row">Browser <b id="cB">–</b> UTC <span class="s" id="cL"></span></div>
+  <div class="row">Radio&nbsp;&nbsp;&nbsp;<b id="cR">–</b> <span class="s" id="cD"></span></div>
+  <div class="row"><button id="bClock">Radio-Uhr stellen</button><label class="s"><input type="checkbox" id="autoT" checked> beim Verbinden stellen</label></div>
+  <div class="row s" id="plugInfo"></div>
+</section>
+
+<section class="pan">
+  <nav>
+    <button data-tab="tEibi" class="on">Senderliste &amp; Zeit</button>
+    <button data-tab="tPlug">Plugins</button>
+    <button data-tab="tWifi">WLAN</button>
+    <button data-tab="tWart">Wartung</button>
+    <button data-tab="tLog">Protokoll</button>
+  </nav>
+
+  <div id="tEibi" class="tab">
+    <div class="row">
+      <b>EiBi</b> <span id="eInfo" class="s">keine Liste geladen</span>
+    </div>
+    <div class="row">
+      <label><button onclick="$('eCsv').click()">CSV-Datei wählen …</button><input type="file" id="eCsv" accept=".csv,.txt" hidden></label>
+      <button id="eFromRadio" title="nur über WLAN">vom Radio holen</button>
+      <a id="eLink" target="_blank" class="s">sked-CSV bei eibispace.de</a>
+      <button id="eUp">aufs Radio laden</button><span class="bar"><i id="eBar"></i></span><span id="eUpTxt" class="s"></span>
+    </div>
+    <div class="row">
+      <b>Zeit</b>
+      <input type="date" id="tDate" title="Datum (UTC)">
+      <input type="range" id="tMin" min="0" max="1435" step="5" style="max-width:360px">
+      <b id="tTxt">–</b><span id="tLoc" class="s"></span>
+      <button id="tNow">jetzt</button><label class="s"><input type="checkbox" id="tLive" checked> mitlaufen</label>
+    </div>
+    <div class="row">
+      <select id="fRange">
+        <option value="band">Band des Radios</option>
+        <option value="near">± 100 kHz um das Radio</option>
+        <option value="all">alles</option>
+        <option value="own">von … bis …</option>
+      </select>
+      <input id="fLo" size="6" placeholder="von kHz" hidden><input id="fHi" size="6" placeholder="bis kHz" hidden>
+      <input id="fText" placeholder="Sender, Sprache, Ziel …" size="18">
+      <label class="s"><input type="checkbox" id="fOn" checked> nur auf Sendung</label>
+      <span id="fCount" class="s"></span>
+    </div>
+    <div class="scroll"><table>
+      <thead><tr><th>kHz</th><th>Sender</th><th>Spr.</th><th>Ziel</th><th>Land</th><th>UTC</th><th>Tage</th><th>0 · · · 6 · · · 12 · · · 18 · · · 24</th></tr></thead>
+      <tbody id="eList"></tbody>
+    </table></div>
+    <p class="hint">Zeile anklicken = Radio stimmt ab. Die Zeitleiste rechts zeigt die Sendezeiten des Tages (UTC), der gelbe Strich die gewählte Zeit.
+    Am Radio springen die Knöpfe EIBI ▼/▲ auf die nächste Frequenz, auf der laut Liste gerade gesendet wird. Dafür braucht das Radio eine gestellte Uhr (oben „Radio-Uhr stellen“ oder WLAN mit Internet).</p>
+  </div>
+
+  <div id="tPlug" class="tab" hidden>
+    <div class="cols">
+      <div>
+        <div class="row"><button id="pRefresh">neu lesen</button><button id="pNew">neu</button></div>
+        <div class="plist" id="pList"></div>
+        <p class="hint">★ = liegt am PLUGIN-Knopf<br>▶ = läuft gerade</p>
+      </div>
+      <div>
+        <div class="row">
+          Name <input id="pName" size="18" placeholder="z. B. rundgang">
+          <button id="pSave">speichern</button><button id="pAct">an PLUGIN-Knopf</button>
+          <button id="pRun">starten</button><button id="pStop">stoppen</button><button id="pDel" class="warn">löschen</button>
+          <select id="pTpl"><option value="">Vorlage …</option></select>
+        </div>
+        <textarea id="pText" spellcheck="false" placeholder="# Kommentar&#10;N +&#10;WAIT 8000&#10;LOOP"></textarea>
+        <p class="hint">Ein Plugin ist eine Liste von Befehlen, eine Zeile je Schritt. Es läuft auf dem Radio, auch ohne App.
+        Befehle: <code>F 9420</code> abstimmen (kHz oder <code>101.7</code> MHz) · <code>M AM|LSB|USB|FM</code> · <code>V 0-63</code> · <code>D ±n</code> Schritte · <code>N +</code>/<code>N -</code> nächste EiBi-Sendung · <code>SK +</code>/<code>SK -</code> Suchlauf bis zum nächsten Sender · <code>WAIT ms</code> · <code>LOOP</code> von vorn · <code>BEEP</code> · <code>STOP</code> · <code># Kommentar</code>.
+        Ist am Radio ein Menü offen, wartet das Plugin. Über USB wird <code>;</code> als Zeilenende übertragen, also kein <code>;</code> in Kommentaren.</p>
+        <div id="pIdeas" class="hint"><b>Ideen für spätere Bausteine</b> (Recherche 16.12., vor allem ATS-Mini-Firmware, esp32-si4732.github.io/ats-mini):
+        <code>IF RSSI&lt;x</code> → Suchlauf, der auf belebten Kanälen stehen bleibt · <code>AT hh:mm</code>/<code>SYNC s</code> → Wecker, NCDXF-Baken-Verfolger (14100/18110/21150/24930/28200 kHz) ·
+        <code>SCAN von bis</code> → Bandbild mit RSSI/SNR wie ATS Mini · <code>OFF</code> → echter Ausschalt-Timer · <code>MEM n</code> → Speicherplätze abfahren · <code>LOG</code> → RSSI/SNR-Protokoll zum Rundgang (Ausbreitung) ·
+        <code>T RDS</code> → Uhr aus RDS-CT.</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="tWifi" class="tab" hidden>
+    <div class="row"><b>Zustand</b> <span id="wState" class="s">nicht verbunden</span></div>
+    <div class="row"><b>WLAN</b> <button id="wOn">an</button><button id="wOff" class="warn">aus</button>
+      <span class="hint">bleibt so, auch nach dem Aus- und Einschalten des Radios. Einschalten geht dann nur über USB.</span></div>
+    <div class="row"><button id="wScan">Netze suchen</button><span id="wScanTxt" class="s"></span></div>
+    <div class="scroll" style="max-height:28vh"><table>
+      <thead><tr><th>Netz</th><th>Signal</th><th>Kanal</th><th>Verschlüsselung</th></tr></thead>
+      <tbody id="wList"><tr><td colspan="4" class="s">„Netze suchen“ zeigt, was das Radio empfängt. Zeile anklicken übernimmt den Namen.</td></tr></tbody>
+    </table></div>
+    <div class="row">SSID <input id="wSsid" size="24" maxlength="32" autocomplete="off" placeholder="Netzname">
+      Passwort <input id="wPass" type="password" size="22" maxlength="63" autocomplete="new-password" placeholder="8–63 Zeichen">
+      <label class="s"><input type="checkbox" id="wShow"> zeigen</label></div>
+    <div class="row">Sendeleistung <select id="wTx"><option>19.5</option><option>17</option><option>15</option><option>13</option><option>11</option><option>8.5</option><option>7</option><option selected>5</option><option>2</option></select> dBm <button id="wTxSet">setzen</button>
+      <span class="hint">weniger = kleinere Stromspitzen; bei zu wenig bricht das WLAN ab</span></div>
+    <div class="row"><button id="wSave">speichern und verbinden</button><button id="wForget" class="warn">Zugang vergessen</button></div>
+    <p class="hint"><b>Das Radio wählt sich selbst ein:</b> Es merkt sich ein Netz (im Radio, nicht in der App) und verbindet sich bei jedem Einschalten.
+    Findet es das Netz 20 s lang nicht, öffnet es das offene Einrichtungsnetz <code>ATS25-Setup</code> (Seite <code>192.168.4.1</code>).</p>
+    <p class="hint"><b>Ohne Antenne:</b> Die Antennenbuchse am Radio ist leer, das WLAN funkt also nur über die Platine. Für das Heimnetz im selben Raum reicht das mit 5 dBm.
+    Wer kein WLAN braucht (Hören, Betrieb über USB), schaltet es oben aus: kein Funkverkehr, kein USB-Abreißen, weniger Störungen auf KW, längere Akkulaufzeit.</p>
+    <p class="hint"><b>Was geht:</b> nur <b>2,4 GHz</b> (am Router muss das 2,4-GHz-Band an sein; ein gemeinsamer Name für 2,4 und 5 GHz ist in Ordnung).
+    Verschlüsselung <b>WPA2-Personal</b> (auch „WPA2-PSK/AES“) oder <b>WPA2/WPA3-Mischbetrieb</b>; reines WPA3 kennt der Funkteil, am Gerät noch nicht geprüft.
+    Nicht gehen WEP, altes WPA und WPA2-Enterprise (Anmeldung mit Benutzername, Firmen- oder Uni-Netz).
+    Passwort 8–63 Zeichen; leer lassen nur bei offenem Netz.</p>
+    <p class="hint"><b>WLAN stört USB:</b> Gemessen am 16.12.: Bei WLAN-Verkehr meldet sich der USB-Chip des Radios kurz vom Mac ab (an zwei Macs, mit jedem Kabel; mit WLAN aus stabil).
+    Die Funkspitzen des ESP32 ziehen offenbar seine Versorgung mit. Abhilfe: Sendeleistung senken. Gemessen: 19,5 und 11 dBm → Ausfall etwa einmal pro Minute, 5 und 2 dBm → stabil. Standard seit 5.3b.3: 5 dBm.</p>
+    <p class="hint"><b>Am sichersten über USB einrichten.</b> Ist die App per WLAN verbunden, reißt die Verbindung beim Netzwechsel ab; danach mit <code>ats25.local</code> neu verbinden (der Name bleibt, die IP kann wechseln).</p>
+  </div>
+
+  <div id="tWart" class="tab" hidden>
+    <h3>Firmware</h3>
+    <div class="row"><input type="file" id="fwFile" accept=".bin"><button id="fwUp">per WLAN aufspielen</button><span class="bar"><i id="fwBar"></i></span><span id="fwTxt" class="s"></span></div>
+    <p class="hint">Datei <code>ATS25_haus.ino.bin</code> aus dem Bauordner. Das Radio schreibt sie in die zweite App-Partition und startet neu, Einstellungen und EiBi-Liste bleiben.
+    Über USB geht Firmware weiter mit <code>esptool</code> (Befehl im Projekt-README).</p>
+    <h3>Webapp aufs Radio</h3>
+    <div class="row"><button id="appUp">diese App aufs Radio legen</button><span class="bar"><i id="appBar"></i></span><span id="appTxt" class="s"></span></div>
+    <p class="hint">Danach öffnet <code>http://ats25.local/app</code> dieselbe App direkt vom Radio, etwa auf dem Handy (dort ohne USB-Teil).</p>
+    <h3>USB</h3>
+    <div class="row"><button id="bReset" class="warn">Radio neu starten (RTS-Puls)</button></div>
+    <p class="hint">Beim Öffnen des Ports bleiben DTR und RTS, wie macOS sie setzt; so startet das Radio nicht neu. Der Knopf hier löst den Neustart absichtlich aus.</p>
+  </div>
+
+  <div id="tLog" class="tab" hidden>
+    <pre id="log"></pre>
+    <div class="row"><input id="raw" placeholder="Befehl, z. B. S oder ?" size="30"><button id="bRaw">senden</button><button onclick="$('log').textContent=''">leeren</button></div>
+  </div>
+</section>
+</main>
+
+<script>
+'use strict';
+// Unveränderte Quelle für „App aufs Radio“: das Skript steht am Ende, das DOM ist hier noch unberührt.
+const APP_SRC = '<!doctype html>\n' + document.documentElement.outerHTML;
+const $ = id => document.getElementById(id);
+const ON_RADIO = /^https?:$/.test(location.protocol) && !['localhost', '127.0.0.1', ''].includes(location.hostname);
+
+let T = null;          // Verbindung (Usb oder Wlan)
+let S = {};            // letzter Status
+let polling = false, pollTimer = 0;
+
+// ------------------------------------------------------------------ Protokoll
+function log(t, cls = 'in') {
+  const L = $('log');
+  const d = document.createElement('div');
+  d.className = cls;
+  d.textContent = new Date().toTimeString().slice(0, 8) + '  ' + t;
+  L.appendChild(d);
+  while (L.childNodes.length > 600) L.removeChild(L.firstChild);
+  L.scrollTop = L.scrollHeight;
+}
+
+// ------------------------------------------------------------------ Verbindung WLAN
+class Wlan {
+  constructor(base) { this.base = base; this.kind = 'WLAN'; }
+  async cmd(line) {
+    const r = /^WLAN /i.test(line)                      // Passwort nicht in die URL
+      ? await fetch(this.base + '/api/cmd', { method: 'POST', body: line, cache: 'no-store' })
+      : await fetch(this.base + '/api/cmd?c=' + encodeURIComponent(line), { cache: 'no-store' });
+    return (await r.text()).trim();
+  }
+  upload(target, bytes, prog) {
+    return new Promise((res, rej) => {
+      const fd = new FormData();
+      fd.append('f', new Blob([bytes]), target === 'eibi' ? 'eibi.bin' : target === 'app' ? 'app.html' : 'firmware.bin');
+      const x = new XMLHttpRequest();
+      x.open('POST', this.base + (target === 'eibi' ? '/eibi?api=1' : target === 'app' ? '/app' : '/update'));
+      x.upload.onprogress = e => prog && e.total && prog(e.loaded / e.total);
+      x.onload = () => x.status < 300 ? res(x.responseText) : rej(new Error(x.status + ' ' + x.responseText));
+      x.onerror = () => rej(new Error('Netzfehler (Radio erreichbar?)'));
+      x.send(fd);
+    });
+  }
+  async savePlugin(n, text) {
+    const r = await fetch(this.base + '/api/plugin?n=' + encodeURIComponent(n), { method: 'POST', body: text });
+    return (await r.text()).trim();
+  }
+  async getFile(path) {
+    const r = await fetch(this.base + path, { cache: 'no-store' });
+    if (!r.ok) throw new Error(r.status + ' ' + await r.text());
+    return new Uint8Array(await r.arrayBuffer());
+  }
+  async close() {}
+}
+
+// ------------------------------------------------------------------ Verbindung USB
+// Zeilenprotokoll: Antwort auf einen Befehl ist die nächste Zeile, die mit { [ OK oder ERR beginnt.
+// Alles andere (Startmeldungen, „HAUS …“) geht ins Protokoll.
+class Usb {
+  constructor(port) { this.port = port; this.kind = 'USB'; this.waiters = []; this.buf = ''; this.chain = Promise.resolve(); this.closing = false; }
+  async open(baud) {
+    await this.port.open({ baudRate: baud, bufferSize: 8192 });
+    this.writer = this.port.writable.getWriter();
+    this.reading = this.readLoop();
+  }
+  // Web Serial meldet Break-, Framing-, Paritäts- und Überlauffehler als Ausnahme, danach liefert
+  // port.readable einen neuen Strom. Nur wenn port.readable null wird, ist das Gerät wirklich weg.
+  async readLoop() {
+    const dec = new TextDecoder();
+    while (this.port.readable && !this.closing) {
+      this.reader = this.port.readable.getReader();
+      try {
+        for (;;) {
+          const { value, done } = await this.reader.read();
+          if (done) break;
+          this.buf += dec.decode(value, { stream: true });
+          let i;
+          while ((i = this.buf.indexOf('\n')) >= 0) {
+            const line = this.buf.slice(0, i).replace(/\r/g, '');
+            this.buf = this.buf.slice(i + 1);
+            this.onLine(line);
+          }
+        }
+      } catch (e) {
+        if (!this.closing) log('USB-Lesefehler (' + e.name + '), lese weiter', 'bad');
+      } finally { try { this.reader.releaseLock(); } catch (e) {} }
+      if (this.closing) break;
+    }
+    if (!this.closing) lost('USB-Gerät abgemeldet (Port verschwunden)');
+  }
+  onLine(l) {
+    l = l.trim();
+    if (!l) return;
+    const k = this.waiters.findIndex(w => w.pred(l));
+    if (k >= 0) { const w = this.waiters.splice(k, 1)[0]; clearTimeout(w.to); w.res(l); }
+    else log('« ' + l, 'dev');
+  }
+  waitLine(pred, ms) {
+    return new Promise((res, rej) => {
+      const w = { pred, res };
+      w.to = setTimeout(() => { const k = this.waiters.indexOf(w); if (k >= 0) this.waiters.splice(k, 1); rej(new Error('keine Antwort vom Radio')); }, ms);
+      this.waiters.push(w);
+    });
+  }
+  async write(d) { await this.writer.write(typeof d === 'string' ? new TextEncoder().encode(d) : d); }
+  lock(fn) { const p = this.chain.then(fn, fn); this.chain = p.catch(() => {}); return p; }
+  cmd(line) {
+    return this.lock(async () => {
+      const p = this.waitLine(l => /^(\{|\[|OK|ERR)/.test(l), /^SK /i.test(line) ? 60000 : 5000);   // Suchlauf über ganz KW dauert
+      await this.write(line + '\n');
+      return p;
+    });
+  }
+  // UP <ziel> <Byte>, dann Blöcke zu 1024 Byte mit Quittung „OK <bisher>“ (Firmware: hausSerialUpload)
+  upload(target, bytes, prog) {
+    return this.lock(async () => {
+      const first = this.waitLine(l => /^OK UP \d+$/.test(l) || l.startsWith('ERR'), 5000);
+      const fin = this.waitLine(l => l.startsWith('OK UP fertig') || l.startsWith('ERR'), 30000 + bytes.length / 4);
+      fin.catch(() => {});
+      await this.write(`UP ${target} ${bytes.length}\n`);
+      let l = await first;
+      if (l.startsWith('ERR')) throw new Error(l);
+      for (let off = 0; off < bytes.length; off += 1024) {
+        const end = Math.min(off + 1024, bytes.length);
+        const p = this.waitLine(x => x === 'OK ' + end || x.startsWith('ERR'), 10000);
+        await this.write(bytes.subarray(off, end));
+        l = await p;
+        if (l.startsWith('ERR')) throw new Error(l);
+        prog && prog(end / bytes.length);
+      }
+      l = await fin;
+      if (l.startsWith('ERR')) throw new Error(l);
+      return l;
+    });
+  }
+  async savePlugin(n, text) {
+    const one = text.replace(/\r/g, '').split('\n').join(';');
+    if (one.length > 1900) throw new Error('Plugin zu lang für USB (max. ~1900 Zeichen)');
+    return this.cmd('PS ' + n + '|' + one);
+  }
+  async getFile() { throw new Error('Liste vom Radio holen geht nur über WLAN; über USB: CSV-Datei wählen'); }
+  async resetPulse() {
+    // RTS allein = EN low = Neustart (klassische Auto-Reset-Schaltung, wie esptool hard_reset)
+    await this.port.setSignals({ dataTerminalReady: false });
+    await this.port.setSignals({ requestToSend: true });
+    await new Promise(r => setTimeout(r, 120));
+    await this.port.setSignals({ requestToSend: false });
+  }
+  async close() {
+    this.closing = true;
+    try { await this.reader.cancel(); } catch (e) {}
+    try { this.writer.releaseLock(); } catch (e) {}
+    try { await this.port.close(); } catch (e) {}
+  }
+}
+
+// ------------------------------------------------------------------ Befehle
+async function cmd(line, quiet) {
+  if (!T) { $('err').textContent = 'nicht verbunden'; return null; }
+  if (!quiet) log('» ' + line, 'out');
+  let r;
+  try { r = await T.cmd(line); }
+  catch (e) { $('err').textContent = e.message; log(e.message, 'bad'); return null; }
+  if (r.startsWith('ERR')) { $('err').textContent = r.slice(4); if (!quiet) log(r, 'bad'); return null; }
+  $('err').textContent = '';
+  if (!quiet) log('« ' + (r.length > 300 ? r.slice(0, 300) + ' …' : r), 'in');
+  if (r.startsWith('{') || r.startsWith('[')) {
+    try {
+      const j = JSON.parse(r);
+      if (j && j.version) render(j);
+      return j;
+    } catch (e) { log('JSON kaputt: ' + e.message, 'bad'); return null; }
+  }
+  return r;
+}
+
+async function setClock() {
+  const t = Math.floor(Date.now() / 1000);
+  const r = await cmd('T ' + t);
+  if (r) log('Radio-Uhr gestellt auf ' + new Date(t * 1000).toISOString().slice(11, 19) + ' UTC', 'in');
+}
+
+function setTransport(t, label) {
+  T = t;
+  $('conn').textContent = label;
+  $('conn').style.color = 'var(--ok)';
+  $('bOff').hidden = false;
+  $('gUsb').hidden = $('gWlan').hidden = true;
+  $('eFromRadio').disabled = t.kind !== 'WLAN';
+  $('fwUp').disabled = t.kind !== 'WLAN';
+  $('bReset').disabled = t.kind !== 'USB';
+  log('verbunden: ' + label, 'in');
+}
+
+async function afterConnect() {
+  const s = await cmd('S');
+  if (!s) { log('Radio antwortet nicht mit Status. Firmware 5.3b.2? Baudrate?', 'bad'); return; }
+  if ($('autoT').checked) await setClock();
+  await plugRefresh();
+  clearInterval(pollTimer);
+  pollTimer = setInterval(poll, 1000);
+}
+
+async function poll() {
+  if (!T || polling) return;
+  polling = true;
+  try { await cmd('S', true); } finally { polling = false; }
+}
+
+let usbLast = null;       // zuletzt genutzter Port + Baudrate, für automatisches Wiederverbinden
+function lost(why) {
+  log(why, 'bad');
+  const wasUsb = T && T.kind === 'USB';
+  disconnect();
+  if (wasUsb && usbLast) { $('conn').textContent = 'USB weg – verbindet von selbst, sobald der Port wieder da ist'; $('conn').style.color = 'var(--warn)'; }
+}
+async function usbOpen(port, baud, again) {
+  const u = new Usb(port);
+  await u.open(baud);
+  usbLast = { port, baud };
+  const info = port.getInfo();
+  setTransport(u, 'USB ' + baud + ' Baud' + (info.usbVendorId ? ' (' + info.usbVendorId.toString(16) + ':' + info.usbProductId.toString(16) + ')' : '') + (again ? ' · wieder verbunden' : ''));
+  await afterConnect();
+}
+if ('serial' in navigator) {
+  navigator.serial.addEventListener('connect', async e => {
+    if (T || !usbLast) return;
+    const p = e.target, a = p.getInfo(), b = usbLast.port.getInfo();
+    if (a.usbVendorId !== b.usbVendorId || a.usbProductId !== b.usbProductId) return;
+    log('USB-Port wieder da, verbinde neu', 'in');
+    try { await new Promise(r => setTimeout(r, 400)); await usbOpen(p, usbLast.baud, true); }
+    catch (err) { log('Wiederverbinden: ' + err.message, 'bad'); }
+  });
+  navigator.serial.addEventListener('disconnect', e => {
+    log('USB-Port vom System abgemeldet (' + new Date().toLocaleTimeString() + ')', 'bad');
+  });
+}
+
+async function disconnect() {
+  clearInterval(pollTimer);
+  const t = T;
+  T = null;
+  if (t) await t.close();
+  $('conn').textContent = 'nicht verbunden';
+  $('conn').style.color = '';
+  $('bOff').hidden = true;
+  $('gUsb').hidden = ON_RADIO;
+  $('gWlan').hidden = false;
+}
+
+$('bUsb').onclick = async () => {
+  if (!('serial' in navigator)) {
+    alert('USB braucht Web Serial: Chrome oder Edge, und die Seite als Datei (file://) oder über https/localhost geöffnet. Safari kann das nicht.');
+    return;
+  }
+  try {
+    const port = await navigator.serial.requestPort();
+    await usbOpen(port, +$('baud').value, false);
+  } catch (e) { if (e.name !== 'NotFoundError') { log('USB: ' + e.message, 'bad'); alert(e.message); } }
+};
+
+$('bWlan').onclick = async () => {
+  const h = $('host').value.trim();
+  const base = (ON_RADIO && (!h || h === location.host)) ? '' : 'http://' + h;
+  const w = new Wlan(base);
+  try {
+    await w.cmd('S');
+    setTransport(w, 'WLAN ' + (base || location.host));
+    await afterConnect();
+  } catch (e) { log('WLAN: ' + e.message, 'bad'); alert('Radio unter ' + (h || location.host) + ' nicht erreichbar: ' + e.message); }
+};
+$('bOff').onclick = () => { usbLast = null; disconnect(); };
+
+// ------------------------------------------------------------------ Anzeige
+const fmt = s => s.fm ? (s.khz / 1000).toFixed(2) + ' MHz' : s.khz + ' kHz';
+const pad = n => String(n).padStart(2, '0');
+
+function render(s) {
+  S = s;
+  $('f').textContent = fmt(s);
+  $('i').textContent = s.band + ' · ' + s.mode + ' · RSSI ' + s.rssi + ' dBµV · SNR ' + s.snr + ' dB' + (s.menu ? ' · Menü am Radio offen' : '');
+  $('e').textContent = s.eibi || '';
+  if (document.activeElement !== $('v')) { $('v').value = s.vol; $('vv').textContent = s.vol; }
+  const st = s.fm ? [[-10, '−0,1'], [10, '+0,1']] : (s.mode === 'AM' ? [[-5, '−5'], [-1, '−1'], [1, '+1'], [5, '+5']] : [[-1, '−1'], [1, '+1']]);
+  const stKey = st.map(x => x[0]).join();
+  if ($('st').dataset.k !== stKey) {
+    $('st').dataset.k = stKey;
+    $('st').innerHTML = st.map(x => `<button data-c="D ${x[0]}">${x[1]}</button>`).join('');
+  }
+  $('skUp').disabled = $('skDn').disabled = /^(LSB|USB|CW)$/.test(s.mode);
+  $('md').innerHTML = ['AM', 'LSB', 'USB', 'FM'].map(m => `<button data-c="M ${m}" class="${s.mode === m ? 'on' : ''}">${m}</button>`).join('');
+  $('cR').textContent = s.utc ? s.utc + ' UTC' : 'nicht gestellt';
+  if (s.epoch) {
+    const d = Math.round(s.epoch - Date.now() / 1000);
+    $('cD').textContent = Math.abs(d) <= 2 ? 'stimmt' : 'weicht ' + d + ' s ab';
+  } else $('cD').textContent = '';
+  $('wOn').classList.toggle('on', !!s.won); $('wOff').classList.toggle('on', s.won === false);
+  $('plugInfo').textContent = (s.won === false ? 'WLAN aus · ' : '') + 'PLUGIN-Knopf: ' + (s.plugin || '—') + (s.plugRun ? ' · läuft: ' + s.plugRun : '') + ' · v' + s.version + (s.up !== undefined ? ' · seit ' + upTxt(s.up) + ' an' : '') + (s.bat ? ' · Akku ' + s.bat.toFixed(2) + ' V' : '') + (s.eibiCount ? ' · EiBi ' + s.eibiSeason + ' (' + s.eibiCount + ')' : ' · keine EiBi-Liste');
+  if (s.won !== undefined) {
+    $('wState').textContent = !s.won ? 'WLAN aus (bleibt aus; „an“ schaltet es über USB wieder ein)'
+      : s.wssid ? `verbunden mit „${s.wssid}“, ${s.ip}, Signal ${s.wrssi} dBm (${s.wrssi > -60 ? 'gut' : s.wrssi > -72 ? 'mittel' : 'schwach'})` + (s.wtx !== undefined ? `, sendet mit ${s.wtx} dBm` : '')
+      : (s.wsaved ? `sucht „${s.wsaved}“ …` : 'kein Netz gespeichert') + (s.wap ? ' · Einrichtungsnetz ATS25-Setup offen' : '');
+  } else $('wState').textContent = 'Firmware ohne WLAN-Zustand (vor 5.3b.2)';
+  markCurrent();
+}
+function upTxt(u) { return u < 120 ? u + ' s' : u < 7200 ? Math.round(u / 60) + ' min' : (u / 3600).toFixed(1) + ' h'; }
+
+setInterval(() => {
+  const n = new Date();
+  $('cB').textContent = pad(n.getUTCHours()) + ':' + pad(n.getUTCMinutes()) + ':' + pad(n.getUTCSeconds());
+  $('cL').textContent = 'lokal ' + n.toTimeString().slice(0, 8);
+  if ($('tLive').checked) timeNow(false);
+}, 1000);
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-c]');
+  if (b) cmd(b.dataset.c);
+  const tb = e.target.closest('[data-tab]');
+  if (tb) {
+    document.querySelectorAll('nav button').forEach(x => x.classList.toggle('on', x === tb));
+    document.querySelectorAll('.tab').forEach(x => x.hidden = x.id !== tb.dataset.tab);
+  }
+});
+$('bTune').onclick = () => cmd('F ' + $('q').value.trim());
+$('q').onkeydown = e => { if (e.key === 'Enter') $('bTune').click(); };
+let vt = 0;
+$('v').oninput = () => { $('vv').textContent = $('v').value; clearTimeout(vt); vt = setTimeout(() => cmd('V ' + $('v').value), 150); };
+$('bClock').onclick = setClock;
+$('bRaw').onclick = () => { const c = $('raw').value.trim(); if (c) cmd(c); };
+$('raw').onkeydown = e => { if (e.key === 'Enter') $('bRaw').click(); };
+
+// ------------------------------------------------------------------ EiBi: Format wie tools/eibi2bin.py
+// Kopf 16 Byte „EIBI“ · u32 Anzahl · 8 Byte Saison; je Eintrag 48 Byte:
+// u16 kHz · u16 Beginn · u16 Ende (Minuten UTC) · u8 Tage (Bit0 = Mo) · u8 Flags · 28 Sender · 4 Sprache · 4 Ziel · 4 ITU
+const DAYS = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+const DAYS_DE = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+let E = { season: '', recs: [], bin: null, src: '' };
+
+function lastSunday(y, m) { const d = new Date(Date.UTC(y, m, 0)); d.setUTCDate(d.getUTCDate() - d.getUTCDay()); return d; }
+function currentSeason(t = new Date()) {
+  const y = t.getUTCFullYear(), a0 = lastSunday(y, 3), a1 = lastSunday(y, 10);
+  if (t >= a0 && t < a1) return 'a' + pad(y % 100);
+  return 'b' + pad((t >= a1 ? y : y - 1) % 100);
+}
+function parseDays(s) {
+  s = s.trim();
+  if (!s) return [0, false];
+  if (/^[1-7]+$/.test(s)) { let m = 0; for (const c of new Set(s)) m |= 1 << (+c - 1); return [m, false]; }
+  let mask = 0;
+  for (const mt of s.matchAll(/(Mo|Tu|We|Th|Fr|Sa|Su)(?:-(Mo|Tu|We|Th|Fr|Sa|Su))?/g)) {
+    let i = DAYS.indexOf(mt[1]);
+    const j = mt[2] ? DAYS.indexOf(mt[2]) : i;
+    for (;;) { mask |= 1 << i; if (i === j) break; i = (i + 1) % 7; }
+  }
+  return [mask, /irr|alt|\d\.|\d+[A-Z][a-z]{2}/.test(s) || !mask];
+}
+const asc = (s, n) => new TextEncoder().encode(s.normalize('NFKD').replace(/[^\x00-\x7f]/g, '').trim()).slice(0, n);
+
+function roundHalfEven(x) { const f = Math.floor(x), d = x - f; return d > 0.5 ? f + 1 : d < 0.5 ? f : (f % 2 === 0 ? f : f + 1); }
+function csvToRecs(text) {
+  const rows = [];
+  const lines = text.split(/\r?\n/);
+  for (let k = 1; k < lines.length; k++) {
+    const f = lines[k].split(';');
+    if (f.length < 9) continue;
+    const x = parseFloat(f[0]);
+    if (!isFinite(x) || !/^\s*[0-9.]/.test(f[0])) continue;
+    const khz = roundHalfEven(x);                 // wie Pythons round(): 2618,5 → 2618
+    if (khz < 150 || khz > 30000) continue;
+    const m = /^(\d{4})-(\d{4})$/.exec(f[1].trim());
+    if (!m) continue;
+    const hm = s => (+s.slice(0, 2)) * 60 + (+s.slice(2));
+    const [days, irr] = parseDays(f[2]);
+    rows.push({ khz, start: hm(m[1]), stop: hm(m[2]), days, flags: irr ? 1 : 0, sB: asc(f[4], 28), lB: asc(f[5], 4), zB: asc(f[6], 4), cB: asc(f[3], 4) });
+  }
+  rows.sort((a, b) => a.khz - b.khz || a.start - b.start);
+  return rows;
+}
+function packBin(rows, season) {
+  const buf = new Uint8Array(16 + rows.length * 48);
+  const dv = new DataView(buf.buffer);
+  buf.set(new TextEncoder().encode('EIBI'), 0);
+  dv.setUint32(4, rows.length, true);
+  buf.set(new TextEncoder().encode(season.toUpperCase()).slice(0, 8), 8);
+  rows.forEach((r, i) => {
+    const o = 16 + i * 48;
+    dv.setUint16(o, r.khz, true); dv.setUint16(o + 2, r.start, true); dv.setUint16(o + 4, r.stop, true);
+    buf[o + 6] = r.days; buf[o + 7] = r.flags;
+    buf.set(r.sB, o + 8); buf.set(r.lB, o + 36); buf.set(r.zB, o + 40); buf.set(r.cB, o + 44);
+  });
+  return buf;
+}
+function parseBin(buf) {
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const td = new TextDecoder('latin1');
+  const str = (o, n) => { let e = o; while (e < o + n && buf[e]) e++; return td.decode(buf.subarray(o, e)); };
+  if (buf.length < 16 || str(0, 4) !== 'EIBI') throw new Error('keine eibi.bin');
+  const n = dv.getUint32(4, true);
+  if (buf.length !== 16 + n * 48) throw new Error('eibi.bin hat falsche Länge');
+  const recs = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const o = 16 + i * 48;
+    recs[i] = { khz: dv.getUint16(o, true), start: dv.getUint16(o + 2, true), stop: dv.getUint16(o + 4, true), days: buf[o + 6], flags: buf[o + 7],
+      s: str(o + 8, 28), l: str(o + 36, 4), z: str(o + 40, 4), c: str(o + 44, 4) };
+  }
+  return { season: str(8, 8), recs };
+}
+function setEibi(bin, src) {
+  const p = parseBin(bin);
+  E = { season: p.season, recs: p.recs, bin, src };
+  $('eInfo').textContent = `${p.season}, ${p.recs.length} Einträge, ${(bin.length / 1024).toFixed(0)} KB · ${src}`;
+  try { localStorage.setItem('ats25-eibi', JSON.stringify({ src, b64: b64(bin) })); } catch (e) { log('Liste nicht im Browser gespeichert: ' + e.message, 'bad'); }
+  list();
+}
+function b64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
+function unb64(s) { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+
+$('eCsv').onchange = async () => {
+  const f = $('eCsv').files[0];
+  if (!f) return;
+  const text = new TextDecoder('latin1').decode(await f.arrayBuffer());
+  const m = /sked-([ab]\d\d)/i.exec(f.name);
+  const season = (m ? m[1] : currentSeason()).toLowerCase();
+  const rows = csvToRecs(text);
+  setEibi(packBin(rows, season), f.name);
+  log(`EiBi aus ${f.name}: ${rows.length} Einträge, Saison ${season.toUpperCase()}`, 'in');
+  $('eCsv').value = '';
+};
+$('eFromRadio').onclick = async () => {
+  if (!T) return;
+  try { setEibi(await T.getFile('/eibi.bin'), 'vom Radio'); } catch (e) { $('err').textContent = e.message; log(e.message, 'bad'); }
+};
+$('eUp').onclick = () => sendFile('eibi', E.bin, 'eBar', 'eUpTxt');
+
+async function sendFile(target, bytes, barId, txtId) {
+  if (!T) { $('err').textContent = 'nicht verbunden'; return; }
+  if (!bytes) { $('err').textContent = 'erst eine Datei laden'; return; }
+  const t0 = Date.now();
+  $(txtId).textContent = 'läuft …';
+  clearInterval(pollTimer);
+  try {
+    await T.upload(target, bytes, p => { $(barId).style.width = (p * 100).toFixed(1) + '%'; $(txtId).textContent = Math.round(p * 100) + ' %'; });
+    $(txtId).textContent = `fertig, ${(bytes.length / 1024).toFixed(0)} KB in ${((Date.now() - t0) / 1000).toFixed(1)} s`;
+    log(`${target} hochgeladen (${bytes.length} Byte, ${T.kind})`, 'in');
+  } catch (e) { $(txtId).textContent = 'Fehler: ' + e.message; log(target + ': ' + e.message, 'bad'); }
+  if (T && target !== 'fw') pollTimer = setInterval(poll, 1000);
+  if (T && target !== 'fw') cmd('S', true);
+}
+
+// ------------------------------------------------------------------ Zeitwerkzeug + Liste
+const BANDS = [['LW', 100, 514], ['MW', 514, 1800], ['120M', 2000, 3200], ['90M', 3200, 3500], ['80M', 3500, 3900], ['75M', 3900, 5300],
+  ['60M', 5300, 5900], ['49M', 5900, 7000], ['40M', 7000, 7500], ['41M', 7200, 9000], ['31M', 9000, 10000], ['30M', 10000, 10200],
+  ['25M', 10200, 13500], ['22M', 13500, 14000], ['20M', 14000, 14500], ['19M', 14500, 17500], ['17M', 17500, 18000], ['16M', 18000, 18500],
+  ['15M', 18500, 21000], ['14M', 21000, 21500], ['13M', 21500, 24000], ['12M', 24000, 25500], ['11M', 25500, 26100], ['CB', 26100, 28000],
+  ['10M', 28000, 30000], ['SW', 100, 30000], ['800M', 280, 470], ['630M', 470, 480], ['160M', 1800, 2000]];
+
+function timeNow(redraw = true) {
+  const n = new Date();
+  const d = n.toISOString().slice(0, 10);
+  const m = n.getUTCHours() * 60 + n.getUTCMinutes();
+  const m5 = m - m % 5;
+  if ($('tDate').value !== d || +$('tMin').value !== m5 || redraw) {
+    $('tDate').value = d;
+    $('tMin').value = m5;
+    timeShow();
+    list();
+  }
+}
+function selMinute() { return +$('tMin').value; }
+function selDayBit() { const d = new Date($('tDate').value + 'T00:00:00Z'); return isNaN(d) ? 0 : (d.getUTCDay() + 6) % 7; }
+function timeShow() {
+  const m = selMinute();
+  $('tTxt').textContent = pad(Math.floor(m / 60)) + ':' + pad(m % 60) + ' UTC';
+  const d = new Date($('tDate').value + 'T' + pad(Math.floor(m / 60)) + ':' + pad(m % 60) + ':00Z');
+  $('tLoc').textContent = isNaN(d) ? '' : '= ' + d.toLocaleString('de-DE', { weekday: 'short', hour: '2-digit', minute: '2-digit' }) + ' lokal';
+}
+function onAir(r, m, dayBit) {
+  if (r.days && !(r.days & (1 << dayBit))) return false;
+  return r.start <= r.stop ? (m >= r.start && m < r.stop) : (m >= r.start || m < r.stop);
+}
+function daysTxt(r) {
+  if (!r.days) return r.flags & 1 ? 'unregelm.' : 'täglich';
+  if (r.days === 127) return 'täglich';
+  return DAYS_DE.filter((_, i) => r.days & (1 << i)).join(' ') + (r.flags & 1 ? ' (unregelm.)' : '');
+}
+function timeline(r, m) {
+  const seg = (a, b) => `<i style="left:${(a / 1440 * 100).toFixed(2)}%;width:${Math.max(0.6, (b - a) / 1440 * 100).toFixed(2)}%"></i>`;
+  const bars = r.start <= r.stop ? seg(r.start, r.stop) : seg(r.start, 1440) + seg(0, r.stop);
+  return `<div class="tl">${bars}<b style="left:${(m / 1440 * 100).toFixed(2)}%"></b></div>`;
+}
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const hhmm = m => pad(Math.floor(m / 60)) + pad(m % 60);
+
+function range() {
+  const v = $('fRange').value;
+  if (v === 'all') return [0, 99999];
+  if (v === 'own') return [+$('fLo').value || 0, +$('fHi').value || 99999];
+  if (!S.khz || S.fm) return [0, 99999];
+  if (v === 'near') return [S.khz - 100, S.khz + 100];
+  const b = BANDS.find(x => x[0] === S.band);
+  return b ? [b[1], b[2]] : [0, 99999];
+}
+let lastRangeKey = '';
+function list() {
+  if (!E.recs.length) { $('eList').innerHTML = '<tr><td colspan="8" class="s">Erst eine EiBi-Liste laden: CSV-Datei wählen oder vom Radio holen.</td></tr>'; return; }
+  const [lo, hi] = range();
+  lastRangeKey = lo + '-' + hi;
+  const m = selMinute(), db = selDayBit(), only = $('fOn').checked;
+  const q = $('fText').value.trim().toLowerCase();
+  const out = [];
+  let n = 0;
+  for (const r of E.recs) {
+    if (r.khz < lo) continue;
+    if (r.khz > hi) break;
+    const on = onAir(r, m, db);
+    if (only && !on) continue;
+    if (q && !(r.s + ' ' + r.l + ' ' + r.z + ' ' + r.c).toLowerCase().includes(q)) continue;
+    n++;
+    if (out.length < 600) out.push(`<tr data-k="${r.khz}" class="${on ? '' : 'off'}"><td>${r.khz}</td><td>${esc(r.s)}</td><td>${esc(r.l)}</td><td>${esc(r.z)}</td><td>${esc(r.c)}</td><td>${hhmm(r.start)}-${hhmm(r.stop)}</td><td>${daysTxt(r)}</td><td>${timeline(r, m)}</td></tr>`);
+  }
+  $('eList').innerHTML = out.join('') || '<tr><td colspan="8" class="s">nichts in diesem Bereich zu dieser Zeit</td></tr>';
+  $('fCount').textContent = n + ' Einträge' + (n > out.length ? ', erste ' + out.length + ' gezeigt' : '');
+  markCurrent();
+}
+function markCurrent() {
+  const [lo, hi] = range();
+  if (E.recs.length && lo + '-' + hi !== lastRangeKey) { list(); return; }
+  document.querySelectorAll('#eList tr.cur').forEach(x => x.classList.remove('cur'));
+  if (!S.fm && S.khz) document.querySelectorAll(`#eList tr[data-k="${S.khz}"]`).forEach(x => x.classList.add('cur'));
+}
+$('eList').onclick = e => { const tr = e.target.closest('tr[data-k]'); if (tr) cmd('F ' + tr.dataset.k); };
+$('tMin').oninput = () => { $('tLive').checked = false; timeShow(); list(); };
+$('tDate').onchange = () => { $('tLive').checked = false; timeShow(); list(); };
+$('tNow').onclick = () => { $('tLive').checked = true; timeNow(true); };
+$('fRange').onchange = () => { $('fLo').hidden = $('fHi').hidden = $('fRange').value !== 'own'; list(); };
+['fLo', 'fHi', 'fText'].forEach(id => $(id).oninput = list);
+$('fOn').onchange = list;
+
+// ------------------------------------------------------------------ Plugins
+const TEMPLATES = {
+  'EiBi-Rundgang (aufwärts, je 8 s)': '# Jede laufende Sendung oberhalb 8 s anspielen\nN +\nWAIT 8000\nLOOP',
+  'EiBi-Rundgang abwärts': '# abwärts, je 10 s\nN -\nWAIT 10000\nLOOP',
+  'Schlaftimer 30 min': '# Nach 30 Minuten leise\nWAIT 1800000\nV 0\nBEEP',
+  'Leiser werden in 20 min': '# alle 4 Minuten leiser\nV 30\nWAIT 240000\nV 24\nWAIT 240000\nV 18\nWAIT 240000\nV 12\nWAIT 240000\nV 6\nWAIT 240000\nV 0',
+  'Favoriten im Kreis': '# je 15 s\nF 6005\nWAIT 15000\nF 9420\nWAIT 15000\nF 7440\nWAIT 15000\nLOOP',
+  'Band langsam abtasten': '# 5-kHz-Schritte, je 2,5 s\nM AM\nD 1\nWAIT 2500\nLOOP',
+  'Zeitzeichen-Runde': '# Zeitsender reihum, je 20 s\nM AM\nF 5000\nWAIT 20000\nF 10000\nWAIT 20000\nF 15000\nWAIT 20000\nLOOP',
+};
+for (const k of Object.keys(TEMPLATES)) { const o = document.createElement('option'); o.textContent = k; $('pTpl').appendChild(o); }
+$('pTpl').onchange = () => {
+  const k = $('pTpl').value;
+  if (k) { $('pText').value = TEMPLATES[k]; if (!$('pName').value) $('pName').value = k.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24); }
+  $('pTpl').value = '';
+};
+let P = { active: '', run: '', list: [] };
+function plugRender(p) {
+  if (!p || !p.list) return;
+  P = p;
+  $('pList').innerHTML = p.list.map(x => `<button data-p="${esc(x.n)}">${x.n === p.active ? '★ ' : ''}${x.n === p.run ? '▶ ' : ''}${esc(x.n)} <span class="s">${x.b} B</span></button>`).join('') || '<span class="s">keine Plugins</span>';
+}
+async function plugRefresh() { plugRender(await cmd('PL', true)); }
+$('pList').onclick = async e => {
+  const b = e.target.closest('[data-p]');
+  if (!b) return;
+  const r = await cmd('PG ' + b.dataset.p);
+  if (r && r.n !== undefined) { $('pName').value = r.n; $('pText').value = r.t; }
+};
+const pname = () => $('pName').value.trim();
+$('pRefresh').onclick = plugRefresh;
+$('pNew').onclick = () => { $('pName').value = ''; $('pText').value = ''; $('pName').focus(); };
+$('pSave').onclick = async () => {
+  if (!T) return;
+  if (!/^[A-Za-z0-9_-]{1,24}$/.test(pname())) { $('err').textContent = 'Name: Buchstaben, Ziffern, - und _, höchstens 24'; return; }
+  try {
+    const r = await T.savePlugin(pname(), $('pText').value);
+    if (r.startsWith('ERR')) { $('err').textContent = r; return; }
+    log('Plugin ' + pname() + ' gespeichert', 'in');
+    plugRender(JSON.parse(r));
+  } catch (e) { $('err').textContent = e.message; }
+};
+$('pAct').onclick = async () => plugRender(await cmd('PA ' + pname()));
+$('pRun').onclick = async () => plugRender(await cmd('PR ' + pname()));
+$('pStop').onclick = async () => plugRender(await cmd('PX'));
+$('pDel').onclick = async () => { if (confirm('Plugin ' + pname() + ' auf dem Radio löschen?')) plugRender(await cmd('PD ' + pname())); };
+
+// ------------------------------------------------------------------ WLAN
+$('wShow').onchange = () => $('wPass').type = $('wShow').checked ? 'text' : 'password';
+$('wScan').onclick = async () => {
+  $('wScanTxt').textContent = 'sucht (2–3 s) …';
+  const a = await cmd('WS');
+  $('wScanTxt').textContent = Array.isArray(a) ? a.length + ' Netze' : '';
+  if (!Array.isArray(a)) return;
+  $('wList').innerHTML = a.map(x => `<tr data-s="${esc(x.s)}" class="${/geht nicht/.test(x.a) ? 'off' : ''}"><td>${esc(x.s)}${x.s === S.wssid ? ' ✓' : ''}</td><td>${x.r} dBm</td><td>${x.c}</td><td>${esc(x.a)}</td></tr>`).join('')
+    || '<tr><td colspan="4" class="s">kein 2,4-GHz-Netz gefunden</td></tr>';
+};
+$('wList').onclick = e => { const tr = e.target.closest('tr[data-s]'); if (tr) { $('wSsid').value = tr.dataset.s; $('wPass').focus(); } };
+$('wSave').onclick = async () => {
+  const ssid = $('wSsid').value, pass = $('wPass').value;
+  const n = new TextEncoder().encode(ssid).length;
+  if (!n || n > 32) { $('err').textContent = 'SSID: 1 bis 32 Zeichen'; return; }
+  if (ssid.includes('|')) { $('err').textContent = 'SSID mit „|“ geht über diesen Weg nicht'; return; }
+  if (pass.length && (pass.length < 8 || pass.length > 63)) { $('err').textContent = 'Passwort: 8 bis 63 Zeichen, leer nur bei offenem Netz'; return; }
+  if (!pass.length && !confirm('Ohne Passwort = offenes Netz. So speichern?')) return;
+  const viaWlan = T && T.kind === 'WLAN';
+  if (viaWlan && !confirm('Die App ist per WLAN verbunden. Nach dem Wechsel reißt die Verbindung ab; dann mit ats25.local neu verbinden. Weiter?')) return;
+  const r = await cmd('WLAN ' + ssid + '|' + pass, true);
+  if (r) { log(r, 'in'); $('wPass').value = ''; if (viaWlan) setTimeout(() => lost('WLAN gewechselt, bitte neu verbinden'), 1500); }
+};
+$('wTxSet').onclick = async () => { const r = await cmd('WLAN TX ' + $('wTx').value); if (r) log(r, 'in'); };
+$('wForget').onclick = async () => {
+  if (!confirm('Gespeichertes Netz im Radio löschen? Es öffnet dann das Einrichtungsnetz ATS25-Setup.')) return;
+  const viaWlan = T && T.kind === 'WLAN';
+  const r = await cmd('WLAN VERGESSEN');
+  if (r && viaWlan) setTimeout(() => lost('WLAN-Zugang gelöscht'), 1500);
+};
+$('wOff').onclick = async () => {
+  const viaWlan = T && T.kind === 'WLAN';
+  if (!confirm('WLAN im Radio ausschalten? Es bleibt aus, auch nach dem Neustart; einschalten geht dann nur über USB.' + (viaWlan ? '\n\nDie App ist per WLAN verbunden und verliert danach die Verbindung.' : ''))) return;
+  const r = await cmd('WLAN AUS');
+  if (r) log(r, 'in');
+  if (r && viaWlan) setTimeout(() => lost('WLAN ausgeschaltet'), 800);
+};
+$('wOn').onclick = async () => { const r = await cmd('WLAN AN'); if (r) log(r, 'in'); };
+
+// ------------------------------------------------------------------ Wartung
+$('fwUp').onclick = async () => {
+  const f = $('fwFile').files[0];
+  if (!f) { $('fwTxt').textContent = 'erst .bin wählen'; return; }
+  if (!confirm(`Firmware ${f.name} (${(f.size / 1024).toFixed(0)} KB) aufs Radio spielen? Es startet danach neu.`)) return;
+  await sendFile('fw', new Uint8Array(await f.arrayBuffer()), 'fwBar', 'fwTxt');
+  $('fwTxt').textContent += ' · Radio startet neu, in ~10 s wieder verbinden';
+  setTimeout(() => { if (T) cmd('S'); pollTimer = setInterval(poll, 1000); }, 12000);
+};
+$('appUp').onclick = () => sendFile('app', new TextEncoder().encode(APP_SRC), 'appBar', 'appTxt');
+$('bReset').onclick = async () => {
+  if (!T || T.kind !== 'USB') return;
+  if (!confirm('Radio über die USB-Steuerleitungen neu starten?')) return;
+  try { await T.resetPulse(); log('RTS-Puls gesendet, Radio startet neu', 'in'); } catch (e) { log(e.message, 'bad'); }
+};
+
+// ------------------------------------------------------------------ Start
+(function init() {
+  $('eLink').href = 'http://www.eibispace.de/dx/sked-' + currentSeason() + '.csv';
+  $('eLink').textContent = 'sked-' + currentSeason() + '.csv bei eibispace.de';
+  if (ON_RADIO) { $('gUsb').hidden = true; $('host').value = location.host; }
+  const saved = localStorage.getItem('ats25-eibi');
+  if (saved) { try { const j = JSON.parse(saved); setEibi(unb64(j.b64), j.src + ' (im Browser gespeichert)'); } catch (e) {} }
+  timeNow(true);
+  if (ON_RADIO) $('bWlan').click();
+})();
+</script>
+</body>
+</html>
