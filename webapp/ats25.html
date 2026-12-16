@@ -11,6 +11,7 @@
   Ein Befehlssatz, zwei Wege: USB = Web Serial (Chrome/Edge, Seite als Datei oder https/localhost),
   WLAN = http://<radio>/api/cmd?c=<befehl>. Die Firmware antwortet gleich, die App merkt keinen Unterschied.
   Hosenträger: siehe README des Projekts, Entscheidungen E10 ff.
+  5.3b.7: Squelch, AGC/ATT, Speicherbank (75 Plätze) und PUSH über USB (E24–E27).
   Hans-Dieter Zucht (@HDZucht) and Argus (33feb1a0) (Claude Opus 5.5), 2026-12-16
 -->
 <style>
@@ -48,6 +49,7 @@ textarea{width:100%;min-height:240px;font:13px ui-monospace,Menlo,monospace}
 .cols{display:grid;grid-template-columns:200px 1fr;gap:12px}
 code{background:#1d2125;padding:1px 4px;border-radius:3px}
 .hint{color:var(--dim);font-size:12.5px}
+select#mList{width:100%;font:13px ui-monospace,Menlo,monospace;min-height:340px}
 </style>
 </head>
 <body>
@@ -79,6 +81,10 @@ code{background:#1d2125;padding:1px 4px;border-radius:3px}
     <button data-c="SK -" id="skDn" title="Suchlauf abwärts bis zum nächsten Sender (wie „<< DN“ am Radio); nicht bei SSB">Scan ▼</button><button data-c="SK +" id="skUp" title="Suchlauf aufwärts bis zum nächsten Sender (wie „>> UP“ am Radio); nicht bei SSB">Scan ▲</button></div>
   <div class="row"><span id="md"></span></div>
   <div class="row">Lautstärke&nbsp;<b id="vv">–</b><input type="range" id="v" min="0" max="63"></div>
+  <div class="row" title="Squelch: Ton nur, wenn RSSI ≥ Schwelle (dBµV); 0 = offen">Squelch&nbsp;&nbsp;&nbsp;<b id="qv">–</b><input type="range" id="sq" min="0" max="50"></div>
+  <div class="row"><button id="bAgc" title="AGC an: Regelung; aus: volle Verstärkung">AGC</button>
+    <button id="bAtt" title="ATT an: feste Dämpfung, AGC aus; ATT aus: AGC an">ATT</button>
+    <b id="av">–</b><input type="range" id="att" min="1" max="37" title="Dämpfungsstufe; Verschieben schaltet ATT an"></div>
   <hr style="border:0;border-top:1px solid var(--line)">
   <div class="row">Browser <b id="cB">–</b> UTC <span class="s" id="cL"></span></div>
   <div class="row">Radio&nbsp;&nbsp;&nbsp;<b id="cR">–</b> <span class="s" id="cD"></span></div>
@@ -89,6 +95,7 @@ code{background:#1d2125;padding:1px 4px;border-radius:3px}
 <section class="pan">
   <nav>
     <button data-tab="tEibi" class="on">Senderliste &amp; Zeit</button>
+    <button data-tab="tMem">Speicher</button>
     <button data-tab="tPlug">Plugins</button>
     <button data-tab="tWifi">WLAN</button>
     <button data-tab="tWart">Wartung</button>
@@ -132,6 +139,30 @@ code{background:#1d2125;padding:1px 4px;border-radius:3px}
     Am Radio springen die Knöpfe EIBI ▼/▲ auf die nächste Frequenz, auf der laut Liste gerade gesendet wird. Dafür braucht das Radio eine gestellte Uhr (oben „Radio-Uhr stellen“ oder WLAN mit Internet).</p>
   </div>
 
+  <div id="tMem" class="tab" hidden>
+    <div class="cols" style="grid-template-columns:minmax(300px,440px) 1fr">
+      <div>
+        <select id="mList" size="18"></select>
+        <div class="row"><button id="mRead">neu lesen</button><button id="mFree">freier Platz</button><span id="mInfo" class="s"></span></div>
+      </div>
+      <div>
+        <div class="row"><b>Platz <span id="mSlot">–</span></b> <span id="mWhat" class="s"></span></div>
+        <div class="row">Name <input id="mName" size="24" maxlength="21" autocomplete="off" placeholder="Sendername"><span id="mLen" class="s">0/21</span></div>
+        <div class="row">
+          <button id="mGo" title="Doppelklick in der Liste geht auch">abrufen</button>
+          <button id="mStore" title="laufende Frequenz und Betriebsart mit diesem Namen auf den Platz">speichern</button>
+          <button id="mEdit" title="nur Namen ändern">Name ändern</button>
+          <button id="mDel" class="warn">löschen</button>
+        </div>
+        <div class="row s">Radio jetzt: <b id="mNow">–</b></div>
+        <p class="hint">Die Speicherbank liegt im Radio: 75 Plätze mit Frequenz, Band, Betriebsart und einem Namen bis 21 Zeichen, dieselben wie unter MEMO am Radio.
+        „speichern“ legt die laufende Frequenz auf den gewählten Platz; leer gelassener Name wird aus der EiBi-Zeile vorgeschlagen.
+        Umlaute werden umgeschrieben (ä → ae), weil die Schrift am Radio nur ASCII sicher zeigt.
+        Ist am Radio die Speicherliste offen, lehnt es Änderungen ab; abrufen geht nur ohne offenes Menü.</p>
+      </div>
+    </div>
+  </div>
+
   <div id="tPlug" class="tab" hidden>
     <div class="cols">
       <div>
@@ -148,7 +179,7 @@ code{background:#1d2125;padding:1px 4px;border-radius:3px}
         </div>
         <textarea id="pText" spellcheck="false" placeholder="# Kommentar&#10;N +&#10;WAIT 8000&#10;LOOP"></textarea>
         <p class="hint">Ein Plugin ist eine Liste von Befehlen, eine Zeile je Schritt. Es läuft auf dem Radio, auch ohne App.
-        Befehle: <code>F 9420</code> abstimmen (kHz oder <code>101.7</code> MHz) · <code>M AM|LSB|USB|FM</code> · <code>V 0-63</code> · <code>D ±n</code> Schritte · <code>N +</code>/<code>N -</code> nächste EiBi-Sendung · <code>SK +</code>/<code>SK -</code> Suchlauf bis zum nächsten Sender · <code>WAIT ms</code> · <code>LOOP</code> von vorn · <code>BEEP</code> · <code>STOP</code> · <code># Kommentar</code>.
+        Befehle: <code>F 9420</code> abstimmen (kHz oder <code>101.7</code> MHz) · <code>M AM|LSB|USB|FM</code> · <code>V 0-63</code> · <code>D ±n</code> Schritte · <code>N +</code>/<code>N -</code> nächste EiBi-Sendung · <code>SK +</code>/<code>SK -</code> Suchlauf bis zum nächsten Sender · <code>MR n</code> Speicherplatz abrufen · <code>Q 0-50</code> Squelch · <code>AGC AN|AUS</code> · <code>ATT n|AUS</code> · <code>WAIT ms</code> · <code>LOOP</code> von vorn · <code>BEEP</code> · <code>STOP</code> · <code># Kommentar</code>.
         Ist am Radio ein Menü offen, wartet das Plugin. Über USB wird <code>;</code> als Zeilenende übertragen, also kein <code>;</code> in Kommentaren.</p>
         <div id="pIdeas" class="hint"><b>Ideen für spätere Bausteine</b> (Recherche 16.12., vor allem ATS-Mini-Firmware, esp32-si4732.github.io/ats-mini):
         <code>IF RSSI&lt;x</code> → Suchlauf, der auf belebten Kanälen stehen bleibt · <code>AT hh:mm</code>/<code>SYNC s</code> → Wecker, NCDXF-Baken-Verfolger (14100/18110/21150/24930/28200 kHz) ·
@@ -299,6 +330,8 @@ class Usb {
   onLine(l) {
     l = l.trim();
     if (!l) return;
+    // Invariant: PUSH-Zeilen beginnen mit @ und erfüllen nie das Antwortmuster unten, stören also keinen wartenden Befehl.
+    if (l.startsWith('@{')) { try { pushed(JSON.parse(l.slice(1))); } catch (e) {} return; }   // PUSH (5.3b.7)
     const k = this.waiters.findIndex(w => w.pred(l));
     if (k >= 0) { const w = this.waiters.splice(k, 1)[0]; clearTimeout(w.to); w.res(l); }
     else log('« ' + l, 'dev');
@@ -365,7 +398,7 @@ class Usb {
 // ------------------------------------------------------------------ Befehle
 async function cmd(line, quiet) {
   if (!T) { $('err').textContent = 'nicht verbunden'; return null; }
-  if (!quiet) log('» ' + line, 'out');
+  if (!quiet) { log('» ' + line, 'out'); lastChg = Date.now(); }
   let r;
   try { r = await T.cmd(line); }
   catch (e) { $('err').textContent = e.message; log(e.message, 'bad'); return null; }
@@ -405,14 +438,46 @@ async function afterConnect() {
   if (!s) { log('Radio antwortet nicht mit Status. Firmware 5.3b.2? Baudrate?', 'bad'); return; }
   if ($('autoT').checked) await setClock();
   await plugRefresh();
-  clearInterval(pollTimer);
-  pollTimer = setInterval(poll, 1000);
+  if (T && T.kind === 'USB') await pushOn();
+  if (s.memN) memRead();
+  startPoll();
 }
 
+// Kadenz (5.3b.7): USB meldet Änderungen selbst (PUSH, Prüfung alle 100 ms im Radio), die Abfrage bleibt 1 s für
+// RSSI und Uhr. WLAN kann nicht melden (WebServer ohne offene Verbindung): 250 ms, solange sich in den letzten 3 s
+// etwas geändert hat, sonst 1 s; Tab im Hintergrund 3 s. Jede Abfrage ist Funkverkehr, daher nicht dauernd schnell.
+let lastChg = 0, lastSig = '';
+/// Abfrage neu anstoßen (nach Verbinden, Hochladen, Firmware). Ersetzt setInterval: die nächste Abfrage startet erst,
+/// wenn die vorige fertig ist, und der Abstand kann je Runde wechseln. Pitfall: nie zusätzlich setInterval(poll) — doppelte Abfragen.
+function startPoll() { clearTimeout(pollTimer); pollTimer = setTimeout(pollLoop, 300); }
+/// Abfrage anhalten (Trennen, Hochladen: der Port gehört dann dem Upload).
+function stopPoll() { clearTimeout(pollTimer); pollTimer = 0; }
+/// Eine Runde: Status holen (außer Tab im Hintergrund), dann den nächsten Abstand wählen.
+/// Invariant: läuft nur, solange T gesetzt ist; disconnect() setzt T = null, die Kette endet von selbst.
+async function pollLoop() {
+  if (!T) return;
+  if (!document.hidden) await poll();
+  if (!T) return;
+  const fast = T.kind === 'WLAN' && Date.now() - lastChg < 3000;
+  pollTimer = setTimeout(pollLoop, document.hidden ? 3000 : fast ? 250 : 1000);
+}
 async function poll() {
   if (!T || polling) return;
   polling = true;
   try { await cmd('S', true); } finally { polling = false; }
+}
+/// PUSH im Radio einschalten (nur USB). Ältere Firmware antwortet ERR, das wird still ignoriert.
+/// Why: nach einem Neustart ist PUSH im Radio aus, damit ein Terminal nicht zugeschüttet wird → bei jedem Verbinden neu.
+async function pushOn() {
+  try { const r = await T.cmd('PUSH AN'); if (/^OK/.test(r)) log('PUSH an: Radio meldet Änderungen sofort', 'in'); } catch (e) {}
+}
+/// PUSH-Zeile verarbeiten: p trägt nur khz, mode, vol, sq, agc, att, menu, eibi; der Rest bleibt aus dem letzten Status.
+function pushed(p) { render(Object.assign({}, S, p)); }
+/// Merkt sich den Zeitpunkt der letzten Änderung; pollLoop() fragt danach 3 s lang schnell (nur WLAN).
+/// RSSI/SNR gehören absichtlich nicht zur Signatur: sie schwanken immer und hielten die Abfrage dauerhaft schnell.
+function noteChange(s) {
+  const sig = [s.khz, s.mode, s.vol, s.sq, s.agc, s.att, s.menu].join();
+  if (sig !== lastSig) { lastSig = sig; lastChg = Date.now(); }
 }
 
 let usbLast = null;       // zuletzt genutzter Port + Baudrate, für automatisches Wiederverbinden
@@ -445,7 +510,7 @@ if ('serial' in navigator) {
 }
 
 async function disconnect() {
-  clearInterval(pollTimer);
+  stopPoll();
   const t = T;
   T = null;
   if (t) await t.close();
@@ -484,11 +549,24 @@ const fmt = s => s.fm ? (s.khz / 1000).toFixed(2) + ' MHz' : s.khz + ' kHz';
 const pad = n => String(n).padStart(2, '0');
 
 function render(s) {
+  if (T && T.kind === 'USB' && S.up !== undefined && s.up !== undefined && s.up + 5 < S.up) pushOn();   // Radio neu gestartet: PUSH ist wieder aus
   S = s;
+  noteChange(s);
   $('f').textContent = fmt(s);
   $('i').textContent = s.band + ' · ' + s.mode + ' · RSSI ' + s.rssi + ' dBµV · SNR ' + s.snr + ' dB' + (s.menu ? ' · Menü am Radio offen' : '');
   $('e').textContent = s.eibi || '';
   if (document.activeElement !== $('v')) { $('v').value = s.vol; $('vv').textContent = s.vol; }
+  if (s.sq !== undefined && document.activeElement !== $('sq')) { $('sq').value = s.sq; $('qv').textContent = s.sq || 'offen'; }
+  if (s.agc !== undefined) {
+    $('bAgc').classList.toggle('on', s.agc === 1);
+    $('bAgc').textContent = s.agc === 1 ? 'AGC an' : 'AGC aus';
+    $('bAtt').classList.toggle('on', s.agc === 2);
+    $('bAtt').textContent = s.agc === 2 ? 'ATT an' : 'ATT aus';
+    if (s.attMax) $('att').max = s.attMax;
+    if (document.activeElement !== $('att')) $('att').value = s.att;
+    $('av').textContent = s.agc === 2 ? s.att : '–';
+  }
+  $('mNow').textContent = fmt(s) + ' ' + s.mode + (s.eibi ? ' · ' + s.eibi : '');
   const st = s.fm ? [[-10, '−0,1'], [10, '+0,1']] : (s.mode === 'AM' ? [[-5, '−5'], [-1, '−1'], [1, '+1'], [5, '+5']] : [[-1, '−1'], [1, '+1']]);
   const stKey = st.map(x => x[0]).join();
   if ($('st').dataset.k !== stKey) {
@@ -533,6 +611,77 @@ $('bTune').onclick = () => cmd('F ' + $('q').value.trim());
 $('q').onkeydown = e => { if (e.key === 'Enter') $('bTune').click(); };
 let vt = 0;
 $('v').oninput = () => { $('vv').textContent = $('v').value; clearTimeout(vt); vt = setTimeout(() => cmd('V ' + $('v').value), 150); };
+// Squelch und ATT wie die Lautstärke: 150 ms nach der letzten Bewegung senden, sonst ein Befehl je Pixel (E24, E25).
+// ATT-Schieber bewegen schaltet ATT an; der ATT-Knopf schaltet zwischen ATT (Stufe vom Schieber) und AGC.
+let qt = 0, at = 0;
+$('sq').oninput = () => { $('qv').textContent = $('sq').value; clearTimeout(qt); qt = setTimeout(() => cmd('Q ' + $('sq').value), 150); };
+$('att').oninput = () => { $('av').textContent = $('att').value; clearTimeout(at); at = setTimeout(() => cmd('ATT ' + $('att').value), 150); };
+$('bAgc').onclick = () => cmd(S.agc === 1 ? 'AGC AUS' : 'AGC AN');
+$('bAtt').onclick = () => cmd(S.agc === 2 ? 'ATT AUS' : 'ATT ' + $('att').value);
+
+// ------------------------------------------------------------------ Speicherbank (5.3b.7)
+// Ends: die 75 Speicherplätze des Radios als Listbox mit abrufen/speichern/Name ändern/löschen (E26).
+// Ways: Befehle ML, MR, MS, MN, MD; jede Änderung antwortet mit der ganzen Liste, die Listbox zeigt also immer den Radiostand.
+// Why:  HDZ 2026-12-16: „dialog für store und del … mit ner listbox … einen knopf für edit, damit man sendernamen schön editieren kann“.
+// M = letzte Liste vom Radio: [{i, khz?, fm?, mode?, band?, name?}], leere Plätze nur mit i.
+let M = [];
+/// Kurztext eines Platzes: „9420 kHz AM“ bzw. „101.30 MHz FM“; leer bei freiem Platz.
+const memTxt = m => m.khz ? (m.fm ? (m.khz / 1000).toFixed(2) + ' MHz' : m.khz + ' kHz') + ' ' + m.mode : '';
+/// Namen radiotauglich machen: Umlaute umschreiben, übrige Akzente ablösen, alles außer ASCII 32..126 weg, max. 21 Zeichen.
+/// Why: die Schrift am Radio zeigt ASCII sicher; die Firmware würde Nicht-ASCII sonst still verwerfen (hausMemSetName).
+function asciiName(t) {
+  return t.replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/Ä/g, 'Ae').replace(/Ö/g, 'Oe').replace(/Ü/g, 'Ue').replace(/ß/g, 'ss')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7e]/g, '').slice(0, 21);
+}
+/// Liste aus einer ML-/MS-/MN-/MD-Antwort in die Listbox schreiben; die Auswahl bleibt stehen.
+/// Leerzeichen als &nbsp;, damit die Spalten in der Monospace-Schrift stehen bleiben; Namen werden HTML-escaped.
+function memShow(j) {
+  if (!j || !j.mem) return;
+  M = j.mem;
+  const keep = $('mList').value;
+  $('mList').innerHTML = M.map(m => {
+    const f = m.khz ? (m.fm ? (m.khz / 1000).toFixed(2).padStart(7) + ' MHz' : String(m.khz).padStart(7) + ' kHz') : '';
+    const t = m.khz ? `${String(m.i).padStart(2, '0')}  ${f} ${m.mode.padEnd(3)}  ${m.name || ''}` : `${String(m.i).padStart(2, '0')}  — frei —`;
+    return `<option value="${m.i}">${t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/ /g, '&nbsp;')}</option>`;
+  }).join('');
+  if (keep) $('mList').value = keep;
+  $('mInfo').textContent = M.filter(m => m.khz).length + ' von ' + M.length + ' belegt';
+  memSel();
+}
+/// Gewählter Platz als Objekt aus M, oder undefined.
+function memCur() { return M.find(m => String(m.i) === $('mList').value); }
+/// Rechte Seite zum gewählten Platz füllen; Knöpfe sperren, die auf einem freien Platz nichts tun.
+function memSel() {
+  const m = memCur();
+  $('mSlot').textContent = m ? m.i : '–';
+  $('mWhat').textContent = m ? (m.khz ? memTxt(m) + ' · ' + m.band : 'frei') : '';
+  $('mName').value = m && m.khz ? m.name || '' : '';
+  $('mLen').textContent = $('mName').value.length + '/21';
+  $('mGo').disabled = $('mEdit').disabled = $('mDel').disabled = !(m && m.khz);
+  $('mStore').disabled = !m;
+}
+async function memRead() { memShow(await cmd('ML', true)); }
+$('mRead').onclick = memRead;
+$('mList').onchange = memSel;
+$('mList').ondblclick = () => $('mGo').click();
+$('mName').oninput = () => { const a = asciiName($('mName').value); if (a !== $('mName').value) $('mName').value = a; $('mLen').textContent = a.length + '/21'; };
+$('mFree').onclick = () => { const m = M.find(x => !x.khz); if (m) { $('mList').value = m.i; memSel(); } else $('mInfo').textContent = 'kein Platz frei'; };
+$('mGo').onclick = () => { const m = memCur(); if (m && m.khz) cmd('MR ' + m.i); };
+// Speichern: laufende Frequenz + Betriebsart auf den Platz. Belegter Platz → Rückfrage.
+// Leerer Name → Vorschlag aus der EiBi-Zeile („Sender HHMM-HHMM“, ohne „?“ und Zeiten).
+$('mStore').onclick = async () => {
+  const m = memCur();
+  if (!m) return;
+  if (m.khz && !confirm(`Platz ${m.i} (${memTxt(m)} ${m.name || ''}) mit ${fmt(S)} ${S.mode} überschreiben?`)) return;
+  let n = asciiName($('mName').value.trim());
+  if (!n) n = asciiName((S.eibi || '').replace(/^\?/, '').replace(/\s+\d{4}-\d{4}$/, '').trim());
+  memShow(await cmd('MS ' + m.i + (n ? ' ' + n : '')));
+};
+$('mEdit').onclick = async () => { const m = memCur(); if (m && m.khz) memShow(await cmd('MN ' + m.i + ' ' + asciiName($('mName').value.trim()))); };
+$('mDel').onclick = async () => {
+  const m = memCur();
+  if (m && m.khz && confirm(`Platz ${m.i} (${memTxt(m)} ${m.name || ''}) löschen?`)) memShow(await cmd('MD ' + m.i));
+};
 $('bClock').onclick = setClock;
 $('bRaw').onclick = () => { const c = $('raw').value.trim(); if (c) cmd(c); };
 $('raw').onkeydown = e => { if (e.key === 'Enter') $('bRaw').click(); };
@@ -645,13 +794,13 @@ async function sendFile(target, bytes, barId, txtId) {
   if (!bytes) { $('err').textContent = 'erst eine Datei laden'; return; }
   const t0 = Date.now();
   $(txtId).textContent = 'läuft …';
-  clearInterval(pollTimer);
+  stopPoll();
   try {
     await T.upload(target, bytes, p => { $(barId).style.width = (p * 100).toFixed(1) + '%'; $(txtId).textContent = Math.round(p * 100) + ' %'; });
     $(txtId).textContent = `fertig, ${(bytes.length / 1024).toFixed(0)} KB in ${((Date.now() - t0) / 1000).toFixed(1)} s`;
     log(`${target} hochgeladen (${bytes.length} Byte, ${T.kind})`, 'in');
   } catch (e) { $(txtId).textContent = 'Fehler: ' + e.message; log(target + ': ' + e.message, 'bad'); }
-  if (T && target !== 'fw') pollTimer = setInterval(poll, 1000);
+  if (T && target !== 'fw') startPoll();
   if (T && target !== 'fw') cmd('S', true);
 }
 
@@ -837,7 +986,7 @@ $('fwUp').onclick = async () => {
   if (!confirm(`Firmware ${f.name} (${(f.size / 1024).toFixed(0)} KB) aufs Radio spielen? Es startet danach neu.`)) return;
   await sendFile('fw', new Uint8Array(await f.arrayBuffer()), 'fwBar', 'fwTxt');
   $('fwTxt').textContent += ' · Radio startet neu, in ~10 s wieder verbinden';
-  setTimeout(() => { if (T) cmd('S'); pollTimer = setInterval(poll, 1000); }, 12000);
+  setTimeout(() => { if (T) { cmd('S'); startPoll(); } }, 12000);
 };
 $('appUp').onclick = () => sendFile('app', new TextEncoder().encode(APP_SRC), 'appBar', 'appTxt');
 $('bReset').onclick = async () => {

@@ -88,7 +88,7 @@
 #include <Preferences.h>
 #include <LittleFS.h>
 #include <HTTPUpdateServer.h>
-#define HAUS_VERSION "5.3b.6"   // HAUS: Version zaehlt in der letzten Stelle
+#define HAUS_VERSION "5.3b.7"   // HAUS: Version zaehlt in der letzten Stelle
 void hausSetup();            // HAUS: definiert in Haus.ino
 void hausLoop();
 bool hausDrawEibiLine();

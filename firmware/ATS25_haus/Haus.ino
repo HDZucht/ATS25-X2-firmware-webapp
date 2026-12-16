@@ -11,6 +11,15 @@
 //      PLUGIN-Knopf startet/stoppt das aktive Plugin. Kein Interpreter: passt in 157 KB freien Platz.
 //   8. Hochladen über USB: UP eibi|app <Byte>, danach Blöcke zu 1024 Byte, je Block Quittung „OK <n>“.
 //
+// 5.3b.7 (HDZ 2026-12-16 nachts): „unter dem laut leise schieberegler noch einen schieber für den squelch
+// und knöpfe für den agc on off und den att on off und evtl. zugang zur memorybank … dialog für store und del
+// mit ner listbox … und einen knopf für edit“; „die verbindung zum frequenzregler und drehregler ist nicht
+// 100% echtzeit, die frage ist nach der kadenz“.
+//   9. Q <0..50> Squelch (RSSI-Schwelle dBµV wie das Original), AGC AN|AUS, ATT <1..37>|AUS.
+//  10. Speicherbank (75 Plätze im EEPROM, Original MemoBank): ML Liste, MR/MS/MN/MD <platz 1..75> [name].
+//  11. PUSH AN: über USB eine Zeile „@{…}“, sobald sich Frequenz, Betriebsart, Lautstärke, Squelch, AGC/ATT,
+//      EiBi-Zeile oder Menü ändern (Prüfung alle 100 ms). Vorher kam der Stand nur mit der 1-s-Abfrage.
+//
 // HDZ 2026-12-16: „die 5.3b ist gut, eine fernsteuerung braucht nicht so viel
 // lautstärke, frequenz, und ich finde der 5.3 fehlt wifi und es fehlt eibi“
 //
@@ -41,6 +50,7 @@ void   hausPlugStop(const char* why);
 String hausEibiStep(int dir);
 void   hausApplyTx();
 void   hausWebSetup();
+String hausJsonEscape(String s);
 
 struct __attribute__((packed)) HausEibiRec {
   uint16_t khz;
@@ -94,6 +104,10 @@ String   hausPendSsid, hausPendPass;
 int8_t   hausTxQ         = 20;
 bool     hausWebUp       = false;       // Webserver erst starten, wenn WLAN einmal an war (Netzstapel)
 unsigned long hausPendAt = 0;
+// PUSH (5.3b.7): Webapp schaltet es über USB ein; nach einem Neustart aus, damit ein Terminal nicht zugeschüttet wird
+bool     hausPush        = false;
+String   hausPushPrev    = "";
+unsigned long hausPushLast = 0;
 
 // ------------------------------------------------------------------ Zeit ----------
 int hausUtcMinutes() {
@@ -311,6 +325,201 @@ String hausApply(String f, String m, String v, String d) {
   return err;
 }
 
+// ------------------------------------------------------------------ Squelch, AGC, ATT (5.3b.7) ---
+// Ends:     Squelch und Verstärkungsregelung des SI4732 fernbedienbar machen, ohne den Weg am Radio zu ändern.
+// Ways:     dieselben Variablen wie die Knöpfe SQUELCH, AGC, ATT des Originals (currentSquelch, AGCgain, currentAGCgain).
+// Provides: hausSetSquelch(), hausSetAgc(); Befehle Q, AGC, ATT in hausCommand(); Felder sq/agc/att/attMax im Status.
+// Ensures:  Werte überleben den Neustart, weil das Original storage.SquelchVal/AGCgain/currentAGCgain periodisch ins EEPROM schreibt.
+// Why:      HDZ 2026-12-16: „unter dem laut leise schieberegler noch einen schieber für den squelch und knöpfe
+//           für den agc on off und den att on off“ (README E24, E25).
+
+/// Squelch-Schwelle setzen.
+/// rein: q in dBµV (RSSI), wird auf MinSQUELCH..MaxSQUELCH (0..50) begrenzt; 0 = Squelch offen.
+/// raus: "" (kein Fehlerfall). Nebenwirkung: keine Anzeige; das Original prüft alle 150 ms in showtimeRSSI().
+/// Pitfall: previousSquelch MUSS mitgezogen werden. Sonst läuft in loop() der Zweig „Squelch Adjustment“, und der
+///          schreibt den Squelchwert per ledcWrite(LedChannelforTFT, …) in die Display-Helligkeit (Eigenheit des
+///          Originals, am Radio sichtbar als Helligkeitssprung beim Verstellen).
+String hausSetSquelch(int q) {
+  if (q < MinSQUELCH) q = MinSQUELCH;                   // Grenzen wie der Encoder am Radio
+  if (q > MaxSQUELCH) q = MaxSQUELCH;
+  currentSquelch = previousSquelch = q;                 // beide gleich → loop() sieht keine Änderung (Pitfall oben)
+  return "";
+}
+
+/// AGC/ATT setzen, drei Zustände wie AGCgain im Original:
+///   mode 1 = AGC an (SI4732 regelt) · mode 0 = AGC aus, volle Verstärkung · mode 2 = feste Dämpfung att.
+/// rein: att = Dämpfungsstufe, nur bei mode 2; begrenzt auf 1..37 (AM/SSB) bzw. 1..26 (FM), MaxAGCgainAM/FM.
+/// raus: "". Nebenwirkung: SI4732 sofort umgestellt; Hauptbild neu gezeichnet (Kasten AGC/ATT n), wenn kein Menü offen.
+/// Why:  direkt setAutomaticGainControl statt checkAGC(): checkAGC() handelt nur, wenn der Chip-Zustand nicht passt,
+///       und tut beim Wechsel ATT → AGC aus nichts (AGC ist bei ATT schon „aus“, die Dämpfung bliebe stehen).
+/// Invariant: previousAGCgain == currentAGCgain, sonst setzt der Zweig in loop() AGCgain wieder auf 2 (ATT an).
+String hausSetAgc(int mode, int att) {
+  if (mode == 2) {
+    int mx = si4735.isCurrentTuneFM() ? MaxAGCgainFM : MaxAGCgainAM;   // FM hat weniger Stufen
+    if (att < MinAGCgain) att = MinAGCgain;
+    if (att > mx) att = mx;
+    currentAGCgain = previousAGCgain = att;             // Invariant oben
+    AGCgain = 2;
+    si4735.setAutomaticGainControl(1, currentAGCgain);  // AGCDIS=1, AGCIDX=Stufe
+  } else {
+    AGCgain = mode ? 1 : 0;
+    si4735.setAutomaticGainControl(mode ? 0 : 1, 0);    // an: AGCDIS=0 · aus: AGCDIS=1, Index 0 = keine Dämpfung
+  }
+  if (!hausMenuOpen()) FreqDispl();                     // in Menüs nicht übermalen (wie hausTune)
+  return "";
+}
+
+// ------------------------------------------------------------------ Speicherbank (5.3b.7) ---------
+// Ends:     die 75 Speicherplätze des Radios aus der App lesen, abrufen, belegen, benennen, löschen.
+// Ways:     unmittelbar auf MemoBank[] des Originals, danach saveMemo() (EEPROM ab offsetMemoEEPROM, nur geänderte Bytes).
+// Means:    Satz je Platz: freq (uint16: AM kHz, FM 10-kHz-Einheiten) · band (Bandindex + Betriebsart * 32) ·
+//           Name[21] (mit Leerzeichen aufgefüllt, ohne Nullbyte). Leer = freq außerhalb 153..30000, so prüft das Original.
+// Provides: Befehle ML, MR, MS, MN, MD; Feld memN im Status.
+// Expects:  Plätze heißen nach außen 1..75 wie in der MEMO-Liste am Radio (displMEMO zählt ab 1).
+// Fails:    "Platz 1-75" · "Platz n ist leer" · "Menue am Radio offen" (Abruf) · "Speicherliste am Radio offen" (Änderung).
+// Why:      HDZ 2026-12-16: „zugang zur memorybank … dialog für store und del mit ner listbox … und einen knopf für edit,
+//           damit man sendernamen schön editieren kann“ (README E26). Keine eigene Liste im LittleFS: eine Wahrheit
+//           mit MEMO am Radio.
+
+/// Platznummer aus dem Befehlsargument. rein: "1".."75" · raus: Index 0..74, -1 = ungültig.
+int hausMemSlot(String a) {
+  a.trim();
+  int n = a.toInt();                                    // toInt liest bis zum ersten Nicht-Ziffer-Zeichen
+  return (n >= 1 && n <= lastMemoBank + 1) ? n - 1 : -1;
+}
+
+/// Platz belegt? Dieselbe Prüfung wie der Abruf am Radio (sonst ErrorBeep dort).
+bool hausMemUsed(int i) { return MemoBank[i].freq >= 153 && MemoBank[i].freq <= 30000; }
+
+/// Namen in einen Platz schreiben. rein: nm beliebig · Ergebnis: höchstens 21 Zeichen ASCII 32..126, Rest Leerzeichen.
+/// Why: die Schrift am Radio (tftRusPrint, Tahoma-Fonts) zeigt ASCII sicher; UTF-8-Umlaute ergäben Zeichensalat.
+///      Die Webapp schreibt ä → ae schon vorher um, hier fällt alles andere still weg.
+/// Invariant: Name[] ist immer voll belegt (wie im Original), nie mit Nullbyte abgeschlossen.
+void hausMemSetName(int i, String nm) {
+  nm.trim();
+  int n = 0;
+  for (unsigned k = 0; k < nm.length() && n < 21; k++) {
+    uint8_t ch = nm[k];
+    if (ch >= 32 && ch < 127) MemoBank[i].Name[n++] = ch;   // Schrift am Radio: ASCII sicher
+  }
+  while (n < 21) MemoBank[i].Name[n++] = ' ';               // auffüllen wie addMemoName im Original
+}
+
+/// Alle Plätze als JSON: {"memN":75,"mem":[{"i":1,"khz":…,"fm":…,"mode":…,"band":…,"name":…}, {"i":2}, …]}.
+/// Leere Plätze nur mit "i", damit die Listbox alle 75 Zeilen zeigt. khz wie im Status (FM in kHz, also freq*10).
+/// Pitfall: alte Namen aus Memory.h können Bytes ≥ 128 enthalten (Kyrillisch im Fontcode des Originals);
+///          die gehen als \u00XX raus, damit das JSON gültig bleibt.
+/// Größe: ~3–4 KB, über USB ~0,3 s.
+String hausMemListJson() {
+  String j = "{\"memN\":" + String(lastMemoBank + 1) + ",\"mem\":[";
+  for (int i = 0; i <= lastMemoBank; i++) {
+    if (i) j += ",";
+    j += "{\"i\":" + String(i + 1);
+    if (hausMemUsed(i)) {
+      int b = MemoBank[i].band & 0x1F, m = MemoBank[i].band >> 5;   // untere 5 Bit Band, obere 3 Bit Betriebsart
+      bool fm = (m == FM);
+      j += ",\"khz\":" + String(fm ? MemoBank[i].freq * 10UL : (unsigned long)MemoBank[i].freq);
+      j += ",\"fm\":" + String(fm ? "true" : "false");
+      j += ",\"mode\":\"" + String(m <= CW ? bandModeDesc[m] : "?") + "\"";      // Schutz gegen kaputte EEPROM-Bytes
+      j += ",\"band\":\"" + String(b <= lastBand ? band[b].bandName : "?") + "\"";
+      String n = "";
+      for (int k = 0; k < 21; k++) {
+        uint8_t ch = MemoBank[i].Name[k];
+        if (!ch) break;
+        if (ch == '"' || ch == '\\') { n += '\\'; n += (char)ch; }              // JSON-Escape
+        else if (ch >= 32 && ch < 127) n += (char)ch;
+        else if (ch >= 128) { char h[8]; snprintf(h, sizeof h, "\\u%04x", ch); n += h; }   // Pitfall oben
+      }
+      n.trim();                                                                  // Füll-Leerzeichen weg
+      j += ",\"name\":\"" + n + "\"";
+    }
+    j += "}";
+  }
+  return j + "]}";
+}
+
+/// Platz abrufen (MR n): stimmt das Radio auf Frequenz, Band und Betriebsart des Platzes ab.
+/// Ways: Schritt für Schritt wie der Abruf in der MEMO-Liste am Radio (Touch-Zweig MEMObut), Abschluss wie hausTune().
+/// raus: "" oder Fehlertext (Fails im Blockkopf). Nebenwirkung: BandSet() bei Band-/Betriebsartwechsel, Bild neu.
+/// Invariant: nur ohne offenes Menü (hausMenuOpen), sonst würde ein Menübild übermalt.
+String hausMemRecall(String a) {
+  int i = hausMemSlot(a);
+  if (i < 0) return "Platz 1-" + String(lastMemoBank + 1);
+  if (!hausMemUsed(i)) return "Platz " + String(i + 1) + " ist leer";
+  if (hausMenuOpen()) return "Menue am Radio offen";
+  int nb = MemoBank[i].band & 0x1F, nm = MemoBank[i].band >> 5;
+  if (nb > lastBand || nm > CW) return "Platz " + String(i + 1) + " hat ungueltiges Band";   // nie BandSet mit Unsinn
+  bool redraw = false;
+  if (bandIdx != nb || currentMode != nm) {                  // wie Abruf am Radio (MEMObut-Liste)
+    if (nb == 0 && currentAGCgain > 26) currentAGCgain = previousAGCgain = 26;   // FM kennt nur 26 Stufen (wie Bandwahl)
+    bandIdx = nb;
+    currentMode = nm;
+    band[bandIdx].currentFreq = MemoBank[i].freq;            // BandSet() stimmt auf currentFreq ab
+    BandSet();
+    redraw = true;
+  }
+  si4735.setFrequency(MemoBank[i].freq);
+  band[bandIdx].currentFreq = MemoBank[i].freq;
+  currentFrequency = band[bandIdx].currentFreq;
+  if (nm != FM) hausLastAmKhz = currentFrequency;            // M AM aus FM kehrt hierher zurück (hausApply)
+  if (redraw) returnLayer(); else FreqDispl();               // Bandwechsel: ganzes Bild, sonst nur Frequenz
+  return "";
+}
+
+/// Platz ändern: op 'S' = laufende Frequenz speichern (MS n [Name]) · 'N' = nur Namen ändern (MN n Name) ·
+/// 'D' = löschen (MD n). rein: a = "n [Name]". raus: "" oder Fehlertext. Nebenwirkung: saveMemo() → EEPROM.commit().
+/// Why: Ablehnen, solange am Radio die MEMO-Liste offen ist: dort stünde sonst der alte Inhalt, und ein laufendes
+///      ADD/EDIT am Radio (MEMOadd) würde unsere Änderung beim OK wieder überschreiben.
+/// Pitfall: Betriebsart muss in 3 Bit passen (band = Bandindex + Modus*32); FM 0 … CW 4 tun das.
+String hausMemEdit(char op, String a) {
+  a.trim();
+  int sp = a.indexOf(' ');
+  int i = hausMemSlot(sp > 0 ? a.substring(0, sp) : a);
+  String nm = sp > 0 ? a.substring(sp + 1) : "";             // Name darf Leerzeichen enthalten
+  if (i < 0) return "Platz 1-" + String(lastMemoBank + 1);
+  if (MEMObut) return "Speicherliste am Radio offen";
+  if (op == 'S') {
+    MemoBank[i].freq = si4735.getCurrentFrequency();         // wie ADD am Radio (dort getFrequency, gleicher Wert)
+    MemoBank[i].band = bandIdx + currentMode * 32;
+    hausMemSetName(i, nm);
+  } else if (op == 'N') {
+    if (!hausMemUsed(i)) return "Platz " + String(i + 1) + " ist leer";
+    hausMemSetName(i, nm);
+  } else {
+    MemoBank[i].freq = 0;                                    // so löscht das Original (DEL setzt freq = 0)
+    MemoBank[i].band = 0;
+    hausMemSetName(i, "");                                   // zusätzlich Name leeren: kein Rest in der Liste
+  }
+  saveMemo();                                                // schreibt nur geänderte Bytes, dann commit
+  return "";
+}
+
+// ------------------------------------------------------------------ PUSH (5.3b.7) ---------
+// Ends:     Drehen am Radio kommt in der App ohne Verzug an (vorher bis zu 1 s, Abfrage 1×/s).
+// Ways:     hausLoop() vergleicht alle 100 ms diese kurze Zeile mit der zuletzt gesendeten; bei Unterschied „@{…}“.
+// Why:      HDZ 2026-12-16: „die verbindung zum frequenzregler und drehregler ist nicht 100% echtzeit, die frage ist
+//           nach der kadenz“ (README E27).
+// Pitfall:  Serial.print blockiert, bis die Bytes draußen sind (115200 Baud ≈ 11 Byte/ms). Der volle Status (~700 Byte)
+//           hielte loop() ~60 ms an und bremste den Drehgeber-Zweig; diese Zeile hat ~150 Byte (~14 ms).
+//           WLAN-/Akku-/Uhr-Felder fehlen absichtlich; die liefert die 1-s-Abfrage S.
+// Invariant: Zeile beginnt mit '@' — die Webapp ordnet sie keinem Befehl zu (Antworten beginnen mit { [ OK ERR).
+
+/// Kurzer Zustand für PUSH: khz, fm, mode, band, vol, sq, agc, att, menu, eibi. Dient zugleich als Vergleichsschlüssel.
+String hausPushJson() {
+  bool fm = (currentMode == FM);
+  uint32_t f = si4735.getCurrentFrequency();                 // gepufferter Wert der Bibliothek, kein I2C-Zugriff
+  String j = "{\"khz\":" + String(fm ? f * 10 : f);
+  j += ",\"fm\":" + String(fm ? "true" : "false");
+  j += ",\"mode\":\"" + String(bandModeDesc[currentMode]) + "\"";
+  j += ",\"band\":\"" + String(band[bandIdx].bandName) + "\"";
+  j += ",\"vol\":" + String(si4735.getVolume());
+  j += ",\"sq\":" + String(currentSquelch);
+  j += ",\"agc\":" + String(AGCgain) + ",\"att\":" + String(currentAGCgain);
+  j += ",\"menu\":" + String(hausMenuOpen() ? "true" : "false");
+  j += ",\"eibi\":\"" + hausJsonEscape(hausEibiText) + "\"}";   // EiBi-Zeile folgt der Frequenz bis 250 ms später
+  return j;
+}
+
 // ------------------------------------------------------------------ Status ---------
 String hausJsonEscape(String s) {
   s.replace("\\", "\\\\");
@@ -334,6 +543,11 @@ String hausStatusJson() {
   j += "\"vol\":" + String(si4735.getVolume()) + ",";
   j += "\"rssi\":" + String(NewRSSI) + ",";
   j += "\"snr\":" + String(NewSNR) + ",";
+  j += "\"sq\":" + String(currentSquelch) + ",";                                  // Squelch dBµV, 0 = offen
+  j += "\"agc\":" + String(AGCgain) + ",";                                        // 1 AGC an · 0 aus · 2 ATT
+  j += "\"att\":" + String(currentAGCgain) + ",";
+  j += "\"attMax\":" + String(si4735.isCurrentTuneFM() ? MaxAGCgainFM : MaxAGCgainAM) + ",";
+  j += "\"memN\":" + String(lastMemoBank + 1) + ",";
   j += "\"menu\":" + String(hausMenuOpen() ? "true" : "false") + ",";
   j += "\"utc\":\"" + hausUtcString() + "\",";
   j += "\"epoch\":" + String((uint32_t)(hausUtcMinutes() < 0 ? 0 : time(nullptr))) + ",";
@@ -918,7 +1132,7 @@ String hausSerialUpload(String a) {
 //   S · F <kHz|MHz> · M <AM|LSB|USB|FM> · V <0-63> · D <±Schritte> · N <+|-> · SK <+|-> Suchlauf · T <Unix-s UTC>
 //   E <kHz>[ <bis kHz>] · PL · PG <n> · PS <n>|<Zeile;Zeile> · PD <n> · PA <n> · PR [<n>] · PX
 //   UP eibi|app <Byte> (nur USB) · WLAN <ssid>|<passwort> · WLAN AN|AUS (bleibt) · WLAN TX <dBm> · WLAN VERGESSEN · WS · ?
-const char HAUS_HELP[] = "S F M V D N SK T E PL PG PS PD PA PR PX UP WLAN WS ?";
+const char HAUS_HELP[] = "S F M V D N SK T E Q AGC ATT MR ML MS MN MD PUSH PL PG PS PD PA PR PX UP WLAN WS ?";
 
 // WS: Netze in Reichweite (nur 2,4 GHz), je SSID das stärkste, mit Verschlüsselung. Blockiert ~2–3 s.
 String hausWifiScanJson() {
@@ -972,8 +1186,31 @@ String hausCommand(String l, bool fromPlugin) {
     uint16_t lo = a.toInt(), hi = sp2 > 0 ? a.substring(sp2 + 1).toInt() : lo;
     return hausEibiListJson(lo, hi, false);
   }
+  // 5.3b.7: Q, AGC, ATT, MR auch im Plugin erlaubt (nur Zustand, kein EEPROM-Schreiben); ML/MS/MN/MD/PUSH nicht.
+  else if (c == "Q") err = hausSetSquelch(a.toInt());
+  else if (c == "AGC") {
+    if (a.equalsIgnoreCase("AN") || a == "1") err = hausSetAgc(1, 0);
+    else if (a.equalsIgnoreCase("AUS") || a == "0") err = hausSetAgc(0, 0);
+    else err = "AGC AN|AUS";
+  }
+  else if (c == "ATT") {
+    if (a.equalsIgnoreCase("AUS") || a == "0") err = hausSetAgc(1, 0);          // ATT aus = zurück zur AGC
+    else if (a.toInt() > 0) err = hausSetAgc(2, a.toInt());
+    else err = "ATT <1..37>|AUS";
+  }
+  else if (c == "MR") err = hausMemRecall(a);
   else if (c == "?") return String("OK ") + HAUS_HELP;
   else if (fromPlugin) return "ERR im Plugin nicht erlaubt: " + c;
+  else if (c == "ML") return hausMemListJson();
+  else if (c == "MS" || c == "MN" || c == "MD") {
+    String e = hausMemEdit(c[1], a);                 // c[1] = S, N oder D
+    return e.length() ? "ERR " + e : hausMemListJson();
+  }
+  else if (c == "PUSH") {
+    hausPush = !(a.equalsIgnoreCase("AUS") || a == "0");
+    hausPushPrev = "";                               // erste Zeile sofort, auch ohne Änderung
+    return hausPush ? "OK PUSH an" : "OK PUSH aus";
+  }
   else if (c == "PL") return hausPlugListJson();
   else if (c == "PG") return hausPlugGet(a);
   else if (c == "PS") {
@@ -1099,6 +1336,11 @@ void hausLoop() {
   }
   hausSerial();
   hausPlugTick();
+  if (hausPush && now - hausPushLast >= 100) {     // PUSH (5.3b.7): Takt 100 ms, nur bei Änderung senden
+    hausPushLast = now;
+    String pj = hausPushJson();
+    if (pj != hausPushPrev) { hausPushPrev = pj; Serial.println("@" + pj); }
+  }
   if (hausWifiPend && (long)(now - hausPendAt) >= 0) {
     if (hausWifiPend == 1) {
       if (!hausWifiOn) { hausWifiOn = true; hausPrefs.putBool("won", true); hausWifiStart(); }
