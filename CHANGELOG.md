@@ -2,6 +2,11 @@
 
 Each entry says what changed and why. The full decision log (in German, with measurements) is kept in the author's project notes; the reasons that matter for anyone building on this code are repeated in the source comments (`Why:`, `Pitfall:`, `Invariant:`).
 
+## 5.3b.8 — 2026-12-16
+
+- **Seek shown live over USB.** During a seek the SI4735 library (`seekStationProgress`) keeps `loop()` busy, so the push from 5.3b.7 only delivered the end result. The library calls the original display callback `SeekFreq()` on every step; it now also sends `@{"khz":…,"seek":true}` (at most every 100 ms, ~30 bytes). Measured: about 5 updates per second, one per seek step. Over WLAN the web server is blocked during a seek, so the app still shows only the result there.
+- **Web app in English or German.** German stays the source in the code; `Tx('German text')` looks up the English version, hint paragraphs with markup are swapped as a whole, and the firmware's German messages are translated when shown (`radioMsg`). The firmware itself is unchanged in this respect (no extra flash space, no re-flash needed for the language).
+
 ## 5.3b.7 — 2026-12-16
 
 - **Squelch remote (`Q 0-50`).** Same variable as the radio's SQUELCH button (RSSI threshold in dBµV, checked every 150 ms by the original). Pitfall in the original: when the squelch value changes, `loop()` also writes it into the display backlight PWM; the remote path sets `previousSquelch` too and so avoids that.

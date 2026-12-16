@@ -88,9 +88,10 @@
 #include <Preferences.h>
 #include <LittleFS.h>
 #include <HTTPUpdateServer.h>
-#define HAUS_VERSION "5.3b.7"   // HAUS: Version zaehlt in der letzten Stelle
+#define HAUS_VERSION "5.3b.8"   // HAUS: Version zaehlt in der letzten Stelle
 void hausSetup();            // HAUS: definiert in Haus.ino
 void hausLoop();
+void hausSeekProgress(uint16_t f);   // HAUS 5.3b.8
 bool hausDrawEibiLine();
 bool hausThirdButton(int n);          // HAUS: EIBI-Pfeile und PLUGIN auf dem zweiten Bildschirm
 void hausDrawThirdButtons();          // HAUS
@@ -4961,6 +4962,7 @@ bool checkStopSeeking() {
 void SeekFreq (uint16_t freq)  {
   //=======================================================================================
   FreqDraw(float(freq), 0);
+  hausSeekProgress(freq);   // HAUS: Suchlauf live in die Webapp (PUSH), 5.3b.8
 }
 
 //=======================================================================================

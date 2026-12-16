@@ -19,6 +19,7 @@
 //  10. Speicherbank (75 Plätze im EEPROM, Original MemoBank): ML Liste, MR/MS/MN/MD <platz 1..75> [name].
 //  11. PUSH AN: über USB eine Zeile „@{…}“, sobald sich Frequenz, Betriebsart, Lautstärke, Squelch, AGC/ATT,
 //      EiBi-Zeile oder Menü ändern (Prüfung alle 100 ms). Vorher kam der Stand nur mit der 1-s-Abfrage.
+//  12. 5.3b.8: auch während des Suchlaufs (SeekFreq → hausSeekProgress), HDZ: „nur nicht beim scannen in echtzeit“.
 //
 // HDZ 2026-12-16: „die 5.3b ist gut, eine fernsteuerung braucht nicht so viel
 // lautstärke, frequenz, und ich finde der 5.3 fehlt wifi und es fehlt eibi“
@@ -518,6 +519,22 @@ String hausPushJson() {
   j += ",\"menu\":" + String(hausMenuOpen() ? "true" : "false");
   j += ",\"eibi\":\"" + hausJsonEscape(hausEibiText) + "\"}";   // EiBi-Zeile folgt der Frequenz bis 250 ms später
   return j;
+}
+
+/// Suchlauf-Fortschritt als PUSH (5.3b.8). Aufgerufen aus SeekFreq() des Originals, das die Bibliothek bei jedem
+/// Suchschritt ruft (seekStationProgress). rein: f wie si4735 (AM kHz, FM 10-kHz-Einheiten). Sendet höchstens alle 100 ms
+/// „@{"khz":…,"seek":true}“ (~30 Byte, ~3 ms bei 115200 Baud).
+/// Why: HDZ 2026-12-16: „die instrumente laufen gut mit, nur nicht beim scannen in echtzeit, da wird dann der endstand
+///      eingetragen … ein psychologischer glitch“. Während des Suchlaufs läuft hausLoop() nicht (die Bibliothek hält
+///      loop() fest), also kam bisher erst der Endstand an.
+/// Pitfall: Über WLAN hilft das nicht: SK über /api/cmd blockiert den Webserver bis zum Ende des Suchlaufs, und am Radio
+///          gestartete Suchläufe halten ihn ebenso an. Die Webapp zeigt dort weiter nur den Endstand.
+/// Invariant: nur wenn PUSH an ist (Webapp über USB); die Endzeile ohne "seek" schickt hausLoop() danach von selbst.
+void hausSeekProgress(uint16_t f) {
+  static unsigned long last = 0;
+  if (!hausPush || millis() - last < 100) return;      // gedrosselt: der Chip meldet Schritte schneller als nötig
+  last = millis();
+  Serial.println("@{\"khz\":" + String(currentMode == FM ? f * 10UL : (unsigned long)f) + ",\"seek\":true}");
 }
 
 // ------------------------------------------------------------------ Status ---------

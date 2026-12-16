@@ -1,8 +1,8 @@
 ---
 title: ATS25-X2 firmware + web app
-version: 5.3b.7
+version: 5.3b.8
 license: GPL-3.0
-status: 5.3b.7 runs on the author's ATS25-X2 since 2026-12-16
+status: 5.3b.8 runs on the author's ATS25-X2 since 2026-12-16
 ---
 
 # ATS25-X2 firmware + web app
@@ -16,16 +16,16 @@ Firmware for the **ATS25-X2** world-band receiver (ESP32-WROOM-32, SI4732, 2.8�
 - **Plugins.** Small command macros stored on the radio (EiBi tour, sleep timer, favourites, slow band scan). The PLUGIN button starts and stops the active one.
 - **Squelch, AGC and attenuator remote.** Squelch threshold (RSSI, 0–50 dBµV), AGC on/off and a fixed attenuation step (1–37, FM 1–26), the same settings as the radio's own buttons.
 - **Memory bank access.** The radio's 75 memory slots (frequency, band, mode, 21-character name) can be listed, recalled, stored, renamed and deleted from the web app; they are the same slots as MEMO on the radio.
-- **Live state over USB.** With `PUSH AN` the radio sends a short `@{…}` line within 100 ms whenever frequency, mode, volume, squelch, AGC/ATT or the EiBi line change, so turning the knob shows up in the app at once.
+- **Live state over USB.** With `PUSH AN` the radio sends a short `@{…}` line within 100 ms whenever frequency, mode, volume, squelch, AGC/ATT or the EiBi line change, so turning the knob shows up in the app at once. During a seek the radio reports each step as well.
 - **Clock without network.** The web app sets the radio clock from the browser on connect.
 - **Firmware update over WLAN.** Upload a new `.bin` at `http://ats25.local/update` or from the web app.
 
 ## Web app
 
-`webapp/ats25.html` is a single file. Open it in **Chrome or Edge** by double-click (file://). Web Serial needs Chrome/Edge and a secure context, and a local file counts as one. Safari has no Web Serial.
+`webapp/ats25.html` is a single file, in **English or German** (selector top right; `#en`/`#de` in the URL; otherwise the browser language). Open it in **Chrome or Edge** by double-click (file://). Web Serial needs Chrome/Edge and a secure context, and a local file counts as one. Safari has no Web Serial.
 
 - **Connect** over USB (choose port and baud rate) or WLAN (`ats25.local` or the IP). After a short USB drop the app reconnects by itself.
-- **Control:** frequency, steps, mode, volume, **squelch**, **AGC** and **ATT** with step slider, **EiBi ▼/▲**, **Scan ▼/▲** (the radio's seek). Over USB the display follows the radio within ~100 ms (push); over WLAN the app polls every 250 ms while something changes, otherwise once per second.
+- **Control:** frequency, steps, mode, volume, **squelch**, **AGC** and **ATT** with step slider, **EiBi ▼/▲**, **Scan ▼/▲** (the radio's seek). Over USB the display follows the radio within ~100 ms (push), also during a seek (frequency shown in orange); over WLAN the app polls every 250 ms while something changes, otherwise once per second.
 - **Memory:** list box of all 75 slots; recall (double-click), store the current frequency with a name (suggested from the EiBi line), rename, delete. Names are converted to ASCII (ä → ae), which the radio's font shows reliably.
 - **Station list with time tool:** pick date and UTC time, filter by band, ±100 kHz or text. Each row has a 24-hour timeline; a click tunes the radio.
 - **EiBi update:** load `sked-b26.csv` (or the current season) from eibispace.de. The app converts it into the radio's binary format (byte-identical to `tools/eibi2bin.py`) and uploads it over WLAN or USB (≈ 46 s over USB).
@@ -83,7 +83,7 @@ tools/build.sh            # installs esp32 core 2.0.5, PU2CLR SI4735 2.1.1, TFT_
 - **Flashing over USB after WLAN updates:** a WLAN update writes to `app1` and marks it in `otadata`. Writing `0x10000` with esptool then changes `app0`, but the radio keeps booting `app1`. Erase `otadata` after writing: `esptool.py erase_region 0xe000 0x2000` (the radio then boots `app0`).
 - At 921600 baud reading the flash broke off on the author's radio, so use 460800.
 
-The firmware changes to the original are marked `HAUS` in `ATS25_haus.ino` (20 places). Everything new is in `Haus.ino`. Source comments are in German.
+The firmware changes to the original are marked `HAUS` in `ATS25_haus.ino` (20 places). Everything new is in `Haus.ino`. Source comments and the firmware's own messages are in German; the web app translates the known messages.
 
 ## Files
 
