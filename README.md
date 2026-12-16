@@ -20,6 +20,15 @@ Firmware for the **ATS25-X2** world-band receiver (ESP32-WROOM-32, SI4732, 2.8�
 - **Clock without network.** The web app sets the radio clock from the browser on connect.
 - **Firmware update over WLAN.** Upload a new `.bin` at `http://ats25.local/update` or from the web app.
 
+## Firmware and web app belong together
+
+The web app and this firmware depend on each other:
+
+- **The web app needs this firmware.** It talks to the radio through the command set in `Haus.ino` (USB lines or `/api/cmd`). The stock IU4ALH 5.3b firmware has no such interface: it reads nothing on the serial port, and it uses WLAN only to fetch the time by NTP from a hard-coded network, without a web server. With the stock firmware the app connects to the port but gets no answer ("radio does not answer with a status").
+- **The firmware's remote features need the web app** (or the documented commands in a terminal, `curl`, or your own client). On the radio itself the firmware works on its own like 5.3b, plus the EIBI ▼/▲ and PLUGIN buttons.
+- **Versions:** the app works from firmware 5.3b.2 on; squelch, AGC/ATT, memory bank and live updates need 5.3b.7, the live seek 5.3b.8. Use the web app from the same tag as the firmware.
+- **Without a radio** the app still works as an EiBi viewer: load the CSV, pick date and time, filter, look at the timelines. Only tuning by click needs the radio.
+
 ## Web app
 
 `webapp/ats25.html` is a single file, in **English or German** (selector top right; `#en`/`#de` in the URL; otherwise the browser language). Open it in **Chrome or Edge** by double-click (file://). Web Serial needs Chrome/Edge and a secure context, and a local file counts as one. Safari has no Web Serial.
